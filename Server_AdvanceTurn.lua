@@ -14839,6 +14839,28 @@ local function ProcessArmyRecruiterProduction(game, data, addNewOrder)
     end
 end
 
+local function UFExpirePublicResourceOrders(data,resourceChanges)
+    local economy=data.globalEconomy;
+    local resources=economy and economy.resources;
+    local orders=resources and resources.publicOrders;
+    if not orders then return; end
+    for i=#orders,1,-1 do
+        local o=orders[i];
+        local nation=(economy.nations or {})[o.owner];
+        if (data.tradeTurn or 0)>=o.expires or not nation or nation.eliminated then
+            if nation and not nation.eliminated then
+                if o.side=="buy" then AddResourceChange(resourceChanges,o.owner,o.qty*o.price);
+                else
+                    nation.resourceStockpile=nation.resourceStockpile or {};
+                    local stock=nation.resourceStockpile;
+                    stock[o.resource]=(stock[o.resource] or 0)+o.qty;
+                end
+            end
+            table.remove(orders,i);
+        end
+    end
+end
+
 local function ProcessStrategicResources(game, data, resourceChanges)
     local resources = EnsureStrategicResourceState(data);
     local economy = data.globalEconomy;
@@ -17824,6 +17846,7 @@ function Server_AdvanceTurn_Start(
         {};
 
     UFProcessOlympicsTurn(game,data,resourceChanges);
+    UFExpirePublicResourceOrders(data,resourceChanges);
 
     -- Release prepaid manager funds into this turn's accounting. Purchases
     -- deduct from that balance normally; unspent funds are returned, not lost.

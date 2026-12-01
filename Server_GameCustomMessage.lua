@@ -3327,6 +3327,89 @@ end
 
 
 
+local function UFHandlePublicResourceOrder(game,data,resources,pid,payload)
+    local function fail(message) return {success=false,message=message}; end
+    local function ok(message) return {success=true,message=message}; end
+    if not resources then return fail("Strategic resources are unavailable."); end
+    local nations=data.globalEconomy.nations;
+    local nation=nations[pid];
+    local orders=resources.publicOrders or {};
+    local turn=data.tradeTurn or 0;
+    local function stock(n)
+        n.resourceStockpile=n.resourceStockpile or {};
+        return n.resourceStockpile;
+    end
+    local function integer(value,limit)
+        local number=tonumber(value);
+        if number and number>=1 and number<=limit and number==math.floor(number) then return number; end
+    end
+    if payload.type=="cancelPublicResourceOrder" then
+        local id=integer(payload.id,2147483647);
+        for i,o in ipairs(orders) do
+            if o.id==id and o.owner==pid then
+                if o.side=="buy" then AddGold(game,pid,o.qty*o.price);
+                else local s=stock(nation); s[o.resource]=(s[o.resource] or 0)+o.qty; end
+                table.remove(orders,i);
+                return ok("Offer canceled. Your reserved assets were returned.");
+            end
+        end
+        return fail("Your offer is no longer open.");
+    end
+    if resources.enabled~=true or GetSetting("ResourcesEnabled",true)~=true or GetSetting("ResourceTradingEnabled",true)~=true
+        or (game.Settings and game.Settings.CommerceGame==false) then return fail("Resource trading is disabled."); end
+    if UNEmbargoActive(data,pid) then return fail("A UN embargo currently blocks your resource trades."); end
+    local function resourceAllowed(name)
+        return RESOURCE_TYPES[name]==true and (not IsAdvancedResource(name) or GetSetting("AdvancedResourcesEnabled",true)==true);
+    end
+    if payload.type=="postPublicResourceOrder" then
+        local side,name=payload.side,payload.resource;
+        if (side~="buy" and side~="sell") or type(name)~="string" or not resourceAllowed(name) then return fail("Choose a valid resource and offer type."); end
+        local qty,price=integer(payload.qty,10),integer(payload.price,500);
+        if not qty or not price then return fail("Use whole numbers: 1–10 units and 1–500 Commerce per unit."); end
+        local count=0;
+        for _,o in ipairs(orders) do if o.owner==pid then count=count+1; end end
+        if count>=5 or #orders>=100 then return fail("The open offer limit has been reached."); end
+        if side=="buy" then
+            if not RemoveGold(game,pid,qty*price) then return fail("Not enough Commerce to reserve for this offer."); end
+        else
+            local s=stock(nation);
+            if (s[name] or 0)<qty then return fail("Not enough "..name.." in your stockpile."); end
+            s[name]=s[name]-qty;
+        end
+        local id=resources.nextPublicOrderID or 1;
+        resources.nextPublicOrderID=id+1;
+        orders[#orders+1]={id=id,owner=pid,side=side,resource=name,qty=qty,price=price,expires=turn+5};
+        resources.publicOrders=orders;
+        return ok("Public offer posted. Assets stay reserved until filled, canceled, or expired.");
+    end
+    local id=integer(payload.id,2147483647);
+    for index,o in ipairs(orders) do
+        if o.id==id then
+            local other=nations[o.owner];
+            if o.owner==pid then return fail("You cannot fill your own offer."); end
+            if not other or other.eliminated or not PlayerAvailable(game,o.owner) or o.expires<=turn or not resourceAllowed(o.resource) then
+                return fail("This offer is no longer available.");
+            end
+            if UNEmbargoActive(data,o.owner) then return fail("A UN embargo currently blocks this offer."); end
+            local total=o.qty*o.price;
+            if o.side=="sell" then
+                if not RemoveGold(game,pid,total) then return fail("Not enough Commerce to buy this offer."); end
+                local s=stock(nation); s[o.resource]=(s[o.resource] or 0)+o.qty;
+                AddGold(game,o.owner,total);
+            else
+                local s=stock(nation);
+                if (s[o.resource] or 0)<o.qty then return fail("Not enough "..o.resource.." to fill this offer."); end
+                s[o.resource]=s[o.resource]-o.qty;
+                local theirs=stock(other); theirs[o.resource]=(theirs[o.resource] or 0)+o.qty;
+                AddGold(game,pid,total);
+            end
+            table.remove(orders,index);
+            return ok("Traded "..o.qty.." "..o.resource.." for "..total.." Commerce.");
+        end
+    end
+    return fail("This offer has already been filled or removed.");
+end
+
 function Server_GameCustomMessage(
     game,
     playerID,
@@ -12220,6 +12303,13 @@ end
     -- =====================================================
     -- RESOURCE TRADE PROPOSAL
     -- =====================================================
+
+    if payload.type=="postPublicResourceOrder" or payload.type=="fillPublicResourceOrder" or payload.type=="cancelPublicResourceOrder" then
+        local result=UFHandlePublicResourceOrder(game,data,resourceData,playerID,payload);
+        if result.success then Mod.PublicGameData=data; end
+        setReturn(result);
+        return;
+    end
 
     if payload.type == "proposeResourceTrade" then
 

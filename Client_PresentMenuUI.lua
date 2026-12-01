@@ -3026,6 +3026,10 @@ function ShowTradeAgreementsMenu(parent, game)
 
     local area =
         CreateContentArea(parent);
+    if not IsViewerMode(game) and GetClientSetting("ResourcesEnabled",true)==true and GetClientSetting("ResourceTradingEnabled",true)==true
+        and not (game.Settings and game.Settings.CommerceGame==false) then
+        UI.CreateButton(area).SetText("Private Resource Deals").SetOnClick(function() ShowResourcesMenu(parent,game,"contracts"); end);
+    end
 
     UI.CreateLabel(area)
         .SetText(
@@ -3135,7 +3139,7 @@ function ShowMarketsMenu(
     menu("My portfolio",function() ShowStockPortfolio(parent,game); end);
     menu("Rankings & news",function() ShowMarketsMenu(parent,game,"military"); end);
     menu("Trade & investing tools",function() ShowMarketsMenu(parent,game,"trade"); end);
-    menu("How It Works",function() ShowHowItWorks(parent,game); end);
+    menu("How It Works",function() ShowHowItWorks(parent); end);
     
     local ourNationForMarket = GetOurNationState(game) or {};
     local marketTurn = trendEconomy.currentEconomyTurn or data.tradeTurn or 1;
@@ -4374,7 +4378,116 @@ local function UFIndustryShortcut(area,parent,game,back)
     end);
 end
 
-function ShowResourcesMenu(parent, game)
+local function UFPublicResourceMarket(area,parent,game,resources,nation,pid,resource,side,page)
+    resource=resource or "Oil";
+    side=side or "sell";
+    page=page or 1;
+    local function label(s,c) UI.CreateLabel(area).SetText(s).SetColor(c or "#DDDDDD"); end
+    local function button(root,s,fn)
+        return UI.CreateButton(root).SetText(s).SetPreferredHeight(42).SetOnClick(fn);
+    end
+    local function open(r,s,p) ShowResourcesMenu(parent,game,"market",r,s,p); end
+    local function action(msg,payload)
+        SafeSendGameCustomMessage(game,msg,payload,function(r)
+            if UI.IsDestroyed(area) then return; end
+            if r and r.message then UI.Alert(r.message); end
+            open(resource,side,page);
+        end);
+    end
+    label("PUBLIC RESOURCE MARKET","#FFD166");
+    label("One-time trades. Each offer is filled in full.");
+    local row,count=nil,0;
+    for _,r in ipairs(RESOURCE_UI_TYPES) do
+        if ResourceTypeAvailable(r) then
+            local name=r;
+            if count%3==0 then row=UI.CreateHorizontalLayoutGroup(area); end
+            count=count+1;
+            button(row,name,function() open(name,side); end).SetFlexibleWidth(1);
+        end
+    end
+    label(resource.." in stock: "..tostring((nation.resourceStockpile or {})[resource] or 0),ResourceUIColor(resource));
+    local tabs=UI.CreateHorizontalLayoutGroup(area);
+    button(tabs,"Buy",function() open(resource,"sell"); end).SetFlexibleWidth(1);
+    button(tabs,"Sell",function() open(resource,"buy"); end).SetFlexibleWidth(1);
+    button(tabs,"My Offers",function() open(resource,"mine"); end).SetFlexibleWidth(1);
+    if pid~=nil then
+        button(area,"Create Offer",function()
+            game.CreateDialog(function(root,setMaxSize,setScrollable,dialogGame,closeDialog)
+                setMaxSize(420,440); setScrollable(false,true);
+                local box=UI.CreateVerticalLayoutGroup(root);
+                UI.CreateLabel(box).SetText("Create an offer for "..resource);
+                local selectedSide=side=="buy" and "sell" or "buy";
+                local kind=UI.CreateLabel(box);
+                local modes=UI.CreateHorizontalLayoutGroup(box);
+                button(modes,"Buy",function() selectedSide="buy";kind.SetText("Buying "..resource); end);
+                button(modes,"Sell",function() selectedSide="sell";kind.SetText("Selling "..resource); end);
+                kind.SetText((selectedSide=="buy" and "Buying " or "Selling ")..resource);
+                UI.CreateLabel(box).SetText("Quantity: 1–10 units");
+                local units=CreateWideTextInput(box,160).SetText("1");
+                UI.CreateLabel(box).SetText("Commerce per unit: 1–500");
+                local price=CreateWideTextInput(box,160).SetText("25");
+                local total=UI.CreateLabel(box);
+                local function checked()
+                    local q,p=tonumber(units.GetText()),tonumber(price.GetText());
+                    if q and q>=1 and q<=10 and q==math.floor(q) and p and p>=1 and p<=500 and p==math.floor(p) then return q,p; end
+                end
+                local function refresh()
+                    local q,p=checked();
+                    total.SetText(q and ("Total: "..tostring(q*p).." Commerce") or "Enter whole numbers within the limits.");
+                end
+                units.SetOnValueChanged(function() refresh(); end);
+                price.SetOnValueChanged(function() refresh(); end);
+                refresh();
+                button(box,"Post Offer",function()
+                    local q,p=checked(); if not q then refresh(); return; end
+                    local payload={type="postPublicResourceOrder",side=selectedSide,resource=resource,qty=q,price=p};
+                    closeDialog();action("Posting resource offer...",payload);
+                end);
+                button(box,"Back",function() closeDialog(); end);
+            end);
+        end);
+    end
+    local list={};
+    for _,o in ipairs(resources.publicOrders or {}) do
+        if (side=="mine" and o.owner==pid) or (side~="mine" and o.resource==resource and o.side==side) then list[#list+1]=o; end
+    end
+    table.sort(list,function(a,b)
+        if side=="sell" and a.price~=b.price then return a.price<b.price; end
+        if side=="buy" and a.price~=b.price then return a.price>b.price; end
+        return a.id<b.id;
+    end);
+    local pages=math.max(1,math.ceil(#list/6));
+    page=math.max(1,math.min(page,pages));
+    label(side=="mine" and "YOUR OPEN OFFERS" or (side=="sell" and ("SELLERS OF "..resource) or ("BUYERS OF "..resource)),"#82CFFF");
+    if #list==0 then label("No open offers here."); end
+    for i=(page-1)*6+1,math.min(page*6,#list) do
+        local o=list[i];
+        local total=o.qty*o.price;
+        label(GetPlayerName(game,o.owner)..(o.side=="sell" and " sells " or " buys ")..o.qty.." "..o.resource);
+        label(o.price.." Commerce/unit | "..total.." total","#FFD166");
+        if o.owner==pid then
+            button(area,"Cancel Offer",function() action("Canceling offer...",{type="cancelPublicResourceOrder",id=o.id}); end);
+        elseif pid~=nil then
+            button(area,o.side=="sell" and "Review Purchase" or "Review Sale",function()
+                game.CreateDialog(function(root,setMaxSize,setScrollable,dialogGame,closeDialog)
+                    setMaxSize(380,250);
+                    local box=UI.CreateVerticalLayoutGroup(root);
+                    UI.CreateLabel(box).SetText((o.side=="sell" and "Buy " or "Sell ")..o.qty.." "..o.resource.." for "..total.." Commerce?");
+                    button(box,"Confirm Trade",function() closeDialog(); action("Completing trade...",{type="fillPublicResourceOrder",id=o.id}); end);
+                    button(box,"Back",function() closeDialog(); end);
+                end);
+            end);
+        end
+    end
+    if pages>1 then
+        label("Page "..page.." / "..pages);
+        local nav=UI.CreateHorizontalLayoutGroup(area);
+        if page>1 then button(nav,"Previous",function() open(resource,side,page-1); end); end
+        if page<pages then button(nav,"Next",function() open(resource,side,page+1); end); end
+    end
+end
+
+function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marketPage)
     local area = CreateContentArea(parent);
     local data = Mod.PublicGameData or {};
     local economy = data.globalEconomy or {};
@@ -4384,6 +4497,27 @@ function ShowResourcesMenu(parent, game)
 
     UI.CreateLabel(area).SetText("STRATEGIC RESOURCES").SetColor("#67D5FF");
     UFIndustryShortcut(area,parent,game,ShowResourcesMenu);
+    view=view or "stock";
+    if GetClientSetting("ResourcesEnabled",true)~=true or resources.enabled==false then
+        UI.CreateLabel(area).SetText("The host has disabled Strategic Resources."); return;
+    end
+    local row=UI.CreateHorizontalLayoutGroup(area);
+    local function tab(container,title,key)
+        UI.CreateButton(container).SetText(title).SetPreferredHeight(42).SetOnClick(function() ShowResourcesMenu(parent,game,key); end);
+    end
+    local trading=GetClientSetting("ResourceTradingEnabled",true)==true and not (game.Settings and game.Settings.CommerceGame==false);
+    if view~="stock" then tab(row,"Stockpile","stock"); end
+    if view~="sites" then tab(row,"Map Sites","sites"); end
+    if trading and view~="market" then tab(row,"Public Market","market"); end
+    local more=UI.CreateHorizontalLayoutGroup(area);
+    if ourID and view~="build" then tab(more,"Develop","build"); end
+    if trading and ourID and view~="contracts" then tab(more,"Private Deals","contracts"); end
+    UI.CreateButton(more).SetText("Help").SetOnClick(function() ShowHowItWorks(parent,false,function() ShowResourcesMenu(parent,game,view,marketResource,marketSide,marketPage); end); end);
+    if view=="market" and trading then
+        UFPublicResourceMarket(area,parent,game,resources,nation,ourID,marketResource,marketSide,marketPage);
+        return;
+    end
+    if view=="sites" then
     UI.CreateLabel(area).SetText("RESOURCE DIRECTORY").SetColor("#FFD166");
     UI.CreateLabel(area).SetText("Resource locations and owners are public. Filter the list, then tap SHOW to find a location.").SetColor("#BBBBBB");
     local ownership=resources.owners or {};
@@ -4406,13 +4540,13 @@ function ShowResourcesMenu(parent, game)
     for i,item in ipairs(groups) do
         if (i-1)%2==0 then row=UI.CreateHorizontalLayoutGroup(area); end
         local value,label=item[1],item[2];
-        UI.CreateButton(row).SetText((ResourceCatalogFilter==value and "▶ " or "")..label).SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function() ResourceCatalogFilter=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game);end);
+        UI.CreateButton(row).SetText((ResourceCatalogFilter==value and "▶ " or "")..label).SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function() ResourceCatalogFilter=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game,"sites");end);
     end
     UI.CreateLabel(area).SetText("FILTER RESOURCE TYPE").SetColor("#82CFFF");
     local types={"All"};for _,name in ipairs(RESOURCE_UI_TYPES) do if ResourceTypeAvailable(name) then table.insert(types,name); end end
     for i,name in ipairs(types) do
         if (i-1)%3==0 then row=UI.CreateHorizontalLayoutGroup(area);end
-        local value=name;UI.CreateButton(row).SetText((ResourceCatalogType==name and "▶ " or "")..name).SetFlexibleWidth(1).SetPreferredHeight(38).SetOnClick(function()ResourceCatalogType=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game);end);
+        local value=name;UI.CreateButton(row).SetText((ResourceCatalogType==name and "▶ " or "")..name).SetFlexibleWidth(1).SetPreferredHeight(38).SetOnClick(function()ResourceCatalogType=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game,"sites");end);
     end
     local matches={};
     for tid,nodes in pairs(resources.territories or {}) do
@@ -4433,7 +4567,7 @@ function ShowResourcesMenu(parent, game)
         UI.CreateLabel(area).SetText("Owner: "..ownerName.." | "..table.concat(item.parts,", ")).SetColor(item.owner==ourID and "#8FD694" or "#BBBBBB");
         local actions=UI.CreateHorizontalLayoutGroup(area);
         UI.CreateButton(actions).SetText("SHOW ON MAP").SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function()if UFMenuClose then UFMenuClose();end;game.HighlightTerritories({tid});end);
-        if item.owner==ourID then
+        if ourID and item.owner==ourID then
             local upgrades={};local max=math.max(1,math.min(5,tonumber(GetClientSetting("ResourceFacilityMaxLevel",5)) or 5));
             for _,name in ipairs(RESOURCE_UI_TYPES)do local lvl=tonumber(item.nodes[name]) or 0;if ResourceTypeAvailable(name) and lvl>0 and lvl<max then table.insert(upgrades,{name=name,level=lvl});end end
             if #upgrades>0 then UI.CreateButton(actions).SetText("UPGRADE").SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function()
@@ -4452,100 +4586,16 @@ function ShowResourcesMenu(parent, game)
     if #matches==0 then UI.CreateLabel(area).SetText("No locations match. Try ALL NATIONS or another resource type.").SetColor("#BBBBBB");end
     if pages>1 then
         local nav=UI.CreateHorizontalLayoutGroup(area);
-        UI.CreateButton(nav).SetText("PREVIOUS").SetInteractable(ResourceCatalogPage>1).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage-1;ShowResourcesMenu(parent,game);end);
-        UI.CreateButton(nav).SetText("NEXT").SetInteractable(ResourceCatalogPage<pages).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage+1;ShowResourcesMenu(parent,game);end);
+        UI.CreateButton(nav).SetText("PREVIOUS").SetInteractable(ResourceCatalogPage>1).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage-1;ShowResourcesMenu(parent,game,"sites");end);
+        UI.CreateButton(nav).SetText("NEXT").SetInteractable(ResourceCatalogPage<pages).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage+1;ShowResourcesMenu(parent,game,"sites");end);
     end
-    UI.CreateLabel(area).SetText("RESOURCE USES").SetColor("#FFD166");
-    UI.CreateLabel(area).SetText("Oil + Iron: Airports and Tanks. Oil: Drones. Each Recruiter level: +1 Oil, +1 Food, +1 Iron maintenance per turn.").SetColor("#BBBBBB");
-    UI.CreateLabel(area).SetText("Gas and Coal support the economy. When industry is on: Copper builds Power Grids, Iron builds chip factories, and Rare Earths make chips. Surplus resources fill your stockpile or can be traded.").SetColor("#BBBBBB");
-    UI.CreateLabel(area).SetText("Production − Need = Net. Stockpiles cover a negative Net before a shortage penalty applies.").SetColor("#82CFFF");
-    UI.CreateLabel(area).SetText("Trading limits: 20 pending offers per nation; 64 active contracts per nation. One active supply contract per resource and seller/buyer pair. Resolve or cancel an existing entry before replacing it.").SetColor("#BBBBBB");
-    UI.CreateLabel(area).SetText("Per uncovered unit: Oil −15 readiness; Food −10 readiness and +3 unrest; Iron −12 readiness. Gas −5 readiness and −"..tostring(GetClientSetting("ResourceShortagePenaltyPercent",3)).."% Commerce; Coal/Copper −2% Commerce; Rare Earths −3 readiness / −1% Commerce; Lithium −2 readiness / −1% Commerce. National caps still apply.").SetColor("#FFB366");
-
+        return;
+    end
     if IsViewerMode(game) then
-        ShowViewerModeNotice(area, "Viewer mode: resource production exists normally, but personal stockpiles, trades, Recruiters, and facility actions require an active player.");
+        ShowViewerModeNotice(area,"Viewer mode: browse public listings and map sites.");
         return;
     end
-
-    if GetClientSetting("ResourcesEnabled", true) ~= true then
-        UI.CreateLabel(area).SetText("The host has disabled Strategic Resources.");
-        return;
-    end
-
-    UI.CreateLabel(area).SetText("NATIONAL RESOURCE STATUS").SetColor("#8FD694");
-    UI.CreateLabel(area).SetText("Production / Need / Stockpile / Net").SetColor("#B0BEC5");
-
-    for _, resourceName in ipairs(RESOURCE_UI_TYPES) do
-        if ResourceTypeAvailable(resourceName) then
-            local production = tonumber((nation.resourceProduction or {})[resourceName]) or 0;
-            local effective = tonumber((nation.resourceEffective or {})[resourceName]) or production;
-            local need = tonumber((nation.resourceRequirements or {})[resourceName]) or 0;
-            local recruiterLevels = nation.armyRecruiterLevels or 0;
-            if resourceName == "Oil" or resourceName == "Food" or resourceName == "Iron" then
-                need = need + recruiterLevels;
-            end
-
-            local balance = effective - need;
-            local stockpile = math.max(0, tonumber((nation.resourceStockpile or {})[resourceName]) or 0);
-            local uncoveredShortage = math.max(0, tonumber((nation.resourceShortages or {})[resourceName]) or 0);
-            local status = "STABLE";
-            local statusColor = "#D7D7D7";
-
-            if uncoveredShortage > 0 then
-                status = "SHORTAGE";
-                statusColor = "#FF6B6B";
-            elseif balance < 0 then
-                status = "STOCKPILE COVERED";
-                statusColor = "#FFD166";
-            elseif balance > 0 then
-                status = "SURPLUS";
-                statusColor = "#72D572";
-            end
-
-
-
-            local prefix = balance > 0 and "+" or "";
-            UI.CreateLabel(area).SetText(
-                resourceName .. "  |  "
-                .. tostring(production) .. " / " .. tostring(need)
-                .. "  |  Stock " .. tostring(stockpile)
-                .. "  |  " .. prefix .. tostring(balance)
-                .. "  " .. status
-            ).SetColor(ResourceUIColor(resourceName));
-            UI.CreateLabel(area).SetText("Status: "..status).SetColor(statusColor);
-        end
-    end
-
-    UI.CreateLabel(area).SetText("----------------------------------------");
-    UI.CreateLabel(area).SetText("NATIONAL EFFECTS").SetColor("#8AB4F8");
-
-    local penalty = nation.resourcePenaltyPercent or 0;
-    local readiness = nation.resourceMilitaryReadiness or 100;
-    local unrest = nation.resourceUnrest or 0;
-    local mobilizationBurden = nation.resourceMobilizationCommercePenaltyPercent or 0;
-
-    UI.CreateLabel(area).SetText(
-        "Readiness: " .. tostring(readiness) .. "%"
-        .. " | Commerce Penalty: -" .. tostring(penalty) .. "%"
-        .. " | Mobilization: -" .. tostring(mobilizationBurden) .. "%"
-        .. " | Unrest: " .. tostring(unrest)
-    );
-
-    local shortages = nation.resourceShortages or {};
-    local shortageParts = {};
-    for resourceName, amount in pairs(shortages) do
-        table.insert(shortageParts, resourceName .. " -" .. tostring(amount));
-    end
-    table.sort(shortageParts);
-    if #shortageParts > 0 then
-        UI.CreateLabel(area).SetText("SHORTAGES: " .. table.concat(shortageParts, ", ")).SetColor("#FF6B6B");
-    else
-        UI.CreateLabel(area).SetText("SHORTAGES: None").SetColor("#72D572");
-    end
-
-    UI.CreateLabel(area).SetText("Map/resource rules and detailed shortage mechanics are explained under How It Works.").SetColor("#B0BEC5");
-
-    UI.CreateLabel(area).SetText("----------------------------------------");
+    if view=="build" then
     UI.CreateLabel(area).SetText("DEVELOP RESOURCE FACILITY");
     UI.CreateLabel(area).SetText("Choose a resource, select a territory, then confirm the build or upgrade. Full construction/refund rules are in How It Works.");
 
@@ -4659,11 +4709,44 @@ function ShowResourcesMenu(parent, game)
         end);
 
     UI.CreateLabel(area).SetText("----------------------------------------");
-    UI.CreateLabel(area).SetText("Recruiting Stations have moved to the Military tab.").SetColor("#D4AF37");
+        return;
+    end
+    if view~="contracts" then
+    UI.CreateLabel(area).SetText("NATIONAL RESOURCE STATUS").SetColor("#8FD694");
+    for _,name in ipairs(RESOURCE_UI_TYPES) do
+        if ResourceTypeAvailable(name) then
+            local production=(nation.resourceProduction or {})[name] or 0;
+            local effective=(nation.resourceEffective or {})[name] or production;
+            local need=(nation.resourceRequirements or {})[name] or 0;
+            if name=="Oil" or name=="Food" or name=="Iron" then need=need+(nation.armyRecruiterLevels or 0); end
+            local shortage=(nation.resourceShortages or {})[name] or 0;
+            local balance=effective-need;
+            local line=name..": "..tostring((nation.resourceStockpile or {})[name] or 0).." in stock | "..string.format("%+d",balance).."/turn";
+            if shortage>0 then line=line.." | SHORTAGE: "..shortage; end
+            UI.CreateLabel(area).SetText(line).SetColor(shortage>0 and "#FF6B6B" or ResourceUIColor(name));
+        end
+    end
 
+    UI.CreateLabel(area).SetText("----------------------------------------");
+    UI.CreateLabel(area).SetText("NATIONAL EFFECTS").SetColor("#8AB4F8");
+
+    local penalty = nation.resourcePenaltyPercent or 0;
+    local readiness = nation.resourceMilitaryReadiness or 100;
+    local unrest = nation.resourceUnrest or 0;
+    local mobilizationBurden = nation.resourceMobilizationCommercePenaltyPercent or 0;
+
+    UI.CreateLabel(area).SetText(
+        "Readiness: " .. tostring(readiness) .. "%"
+        .. " | Commerce Penalty: -" .. tostring(penalty) .. "%"
+        .. " | Mobilization: -" .. tostring(mobilizationBurden) .. "%"
+        .. " | Unrest: " .. tostring(unrest)
+    );
+
+        return;
+    end
     if GetClientSetting("ResourceTradingEnabled", true) == true then
         UI.CreateLabel(area).SetText("----------------------------------------");
-        UI.CreateLabel(area).SetText("RESOURCE MARKET & TRADE").SetColor("#64B5F6");
+        UI.CreateLabel(area).SetText("PRIVATE SUPPLY CONTRACTS").SetColor("#64B5F6");
         UI.CreateLabel(area).SetText("Create resource-for-Commerce contracts, review incoming offers, and manage active trades. Detailed timing rules are in How It Works.");
 
         local tradeResource = "Oil";
@@ -4754,7 +4837,7 @@ function ShowResourcesMenu(parent, game)
                 {type="proposeResourceTrade", targetPlayerID=targetPlayerID, resource=tradeResource, amount=tradeAmount, pricePerUnit=tradePrice},
                 function(result)
                     if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                    ShowResourcesMenu(parent, game);
+                    ShowResourcesMenu(parent, game, "contracts");
                 end
             );
         end);
@@ -4765,7 +4848,7 @@ function ShowResourcesMenu(parent, game)
                 {type="requestResourceTrade", targetPlayerID=targetPlayerID, resource=tradeResource, amount=tradeAmount, pricePerUnit=tradePrice},
                 function(result)
                     if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                    ShowResourcesMenu(parent, game);
+                    ShowResourcesMenu(parent, game, "contracts");
                 end
             );
         end);
@@ -4789,13 +4872,13 @@ function ShowResourcesMenu(parent, game)
                 UI.CreateButton(offerRow).SetText("ACCEPT").SetOnClick(function()
                     SafeSendGameCustomMessage(game, "Accepting resource trade...", {type="acceptResourceTrade", offerID=offerID}, function(result)
                         if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                        ShowResourcesMenu(parent, game);
+                        ShowResourcesMenu(parent, game, "contracts");
                     end);
                 end);
                 UI.CreateButton(offerRow).SetText("REJECT").SetOnClick(function()
                     SafeSendGameCustomMessage(game, "Rejecting resource trade...", {type="rejectResourceTrade", offerID=offerID}, function(result)
                         if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                        ShowResourcesMenu(parent, game);
+                        ShowResourcesMenu(parent, game, "contracts");
                     end);
                 end);
             end
@@ -4819,7 +4902,7 @@ function ShowResourcesMenu(parent, game)
                 UI.CreateButton(activeRow).SetText("CANCEL").SetOnClick(function()
                     SafeSendGameCustomMessage(game, "Canceling resource contract...", {type="cancelResourceTrade", tradeIndex=capturedIndex}, function(result)
                         if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                        ShowResourcesMenu(parent, game);
+                        ShowResourcesMenu(parent, game, "contracts");
                     end);
                 end);
             end
@@ -12994,8 +13077,8 @@ function ShowNationalSetup(
             game.CreateDialog(function(root,setMaxSize,setScrollable,dialogGame,closeDialog)
                 setMaxSize(620,650); setScrollable(true);
                 local wrap=UI.CreateVerticalLayoutGroup(root);
-                ShowHowItWorks(wrap);
-                UI.CreateButton(wrap).SetText("Close").SetOnClick(closeDialog);
+                ShowHowItWorks(wrap,true);
+                UI.CreateButton(wrap).SetText("Close").SetOnClick(function() closeDialog(); end);
             end);
         end);
     end
@@ -13451,12 +13534,18 @@ function ShowIndustryMenu(parent,game,back)
     UFIndustryRequirements(area);
 end
 
-function ShowHowItWorks(parent)
-    local area=CreateContentArea(parent);
+function ShowHowItWorks(parent,standalone,resourceBack)
+    local area=standalone==true and UI.CreateVerticalLayoutGroup(parent) or CreateContentArea(parent);
+    if resourceBack then UI.CreateButton(area).SetText("Back to Resources").SetOnClick(function() resourceBack(); end); end
     local function Section(title,text,color)
         UI.CreateLabel(area).SetText(title).SetColor(color or "#FFD166");
         UI.CreateLabel(area).SetText(text).SetColor("#BBBBBB");
     end
+    Section("RESOURCES & TRADING","Stockpile shows your available units and net change per turn. Net is effective production minus need. Stockpiles cover deficits before shortage penalties apply. Map Sites lists resource locations; Develop lets you build or upgrade facilities.","#67D5FF");
+    Section("PUBLIC RESOURCE MARKET","Choose a resource, then Buy or Sell. The lowest asking price and highest buying price appear first. Each offer trades one time, in full. Posting reserves the seller's units or buyer's Commerce. Cancel under My Offers to reclaim it; unfilled offers expire after five turns. Up to five open offers per nation, 1–10 units per offer and 1–500 Commerce per unit. UN embargoes block new listings and trades.","#FFD166");
+    Section("PRIVATE SUPPLY CONTRACTS","Private Deals handles recurring deliveries between nations. Up to 20 pending offers and 64 active contracts per nation. Only one active contract per resource and seller/buyer pair.","#FFD166");
+    Section("RESOURCE USES & SHORTAGES","Airports and tanks use Oil and Iron; drones use Oil. Each Recruiter level needs 1 Oil, Food and Iron per turn. Gas and Coal support the economy. If Industry is enabled, Copper builds grids, Iron builds chip factories, and Rare Earths make chips. Uncovered units: Oil -15 readiness; Food -10 readiness and +3 unrest; Iron -12 readiness; Gas -5 readiness and -"..tostring(GetClientSetting("ResourceShortagePenaltyPercent",3)).."% Commerce; Coal/Copper -2% Commerce; Rare Earths -3 readiness and -1% Commerce; Lithium -2 readiness and -1% Commerce. National caps apply.","#FFD166");
+    if resourceBack then return; end
     UI.CreateLabel(area).SetText("HOW UNITED FRONTIER WORKS").SetColor("#67D5FF");
     UI.CreateLabel(area).SetText("Deep strategy, simple controls: every action shows its cost, effect, and result.").SetColor("#FFFFFF");
     Section("MARKETS — START HERE", "Buy shares & funds opens Stocks and Global ETF. My portfolio shows your holdings and links to Diplomacy, where a player’s Portfolio tab shows their shares and market value. Rankings & news includes stock leaders, estimated military and Commerce bands, and one combined news feed. Trade & investing tools holds agreements, projects, and AI Manager.", "#67D5FF");

@@ -1,0 +1,16 @@
+United Frontier v16 — Public Resource Market
+
+Resources opens on stockpiles, net production and shortage warnings.
+Map Sites, Develop, Public Market and Private Deals each open separately.
+The resource Help button takes you to the relevant rules. National Setup
+Help opens independently so you can close it and resume your setup.
+
+Public Market: select a resource, then Buy from sellers or Sell to buyers.
+Create Offer posts a one-time order. Each order is filled in full at the
+posted price. Assets are reserved at posting and returned if canceled or
+when the offer expires after five turns. My Offers shows your open orders.
+Private Deals remain available for recurring resource deliveries.
+
+Install: Extract the ZIP and upload the contents at the mod's existing root.
+The full ZIP includes client and server changes; use them together.
+No changes to Investments or Diplomacy Pressure mechanics.

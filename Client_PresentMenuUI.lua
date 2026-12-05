@@ -1,3 +1,5 @@
+require("UF_Olympics");
+local Olympics = UF_Olympics;
 ContentArea = nil;
 local MAX_VISIBLE_HISTORY = 40;
 
@@ -3024,6 +3026,10 @@ function ShowTradeAgreementsMenu(parent, game)
 
     local area =
         CreateContentArea(parent);
+    if not IsViewerMode(game) and GetClientSetting("ResourcesEnabled",true)==true and GetClientSetting("ResourceTradingEnabled",true)==true
+        and not (game.Settings and game.Settings.CommerceGame==false) then
+        UI.CreateButton(area).SetText("Private Resource Deals").SetOnClick(function() ShowResourcesMenu(parent,game,"contracts"); end);
+    end
 
     UI.CreateLabel(area)
         .SetText(
@@ -3133,7 +3139,7 @@ function ShowMarketsMenu(
     menu("My portfolio",function() ShowStockPortfolio(parent,game); end);
     menu("Rankings & news",function() ShowMarketsMenu(parent,game,"military"); end);
     menu("Trade & investing tools",function() ShowMarketsMenu(parent,game,"trade"); end);
-    menu("How It Works",function() ShowHowItWorks(parent,game); end);
+    menu("How It Works",function() ShowHowItWorks(parent); end);
     
     local ourNationForMarket = GetOurNationState(game) or {};
     local marketTurn = trendEconomy.currentEconomyTurn or data.tradeTurn or 1;
@@ -4372,7 +4378,116 @@ local function UFIndustryShortcut(area,parent,game,back)
     end);
 end
 
-function ShowResourcesMenu(parent, game)
+local function UFPublicResourceMarket(area,parent,game,resources,nation,pid,resource,side,page)
+    resource=resource or "Oil";
+    side=side or "sell";
+    page=page or 1;
+    local function label(s,c) UI.CreateLabel(area).SetText(s).SetColor(c or "#DDDDDD"); end
+    local function button(root,s,fn)
+        return UI.CreateButton(root).SetText(s).SetPreferredHeight(42).SetOnClick(fn);
+    end
+    local function open(r,s,p) ShowResourcesMenu(parent,game,"market",r,s,p); end
+    local function action(msg,payload)
+        SafeSendGameCustomMessage(game,msg,payload,function(r)
+            if UI.IsDestroyed(area) then return; end
+            if r and r.message then UI.Alert(r.message); end
+            open(resource,side,page);
+        end);
+    end
+    label("PUBLIC RESOURCE MARKET","#FFD166");
+    label("One-time trades. Each offer is filled in full.");
+    local row,count=nil,0;
+    for _,r in ipairs(RESOURCE_UI_TYPES) do
+        if ResourceTypeAvailable(r) then
+            local name=r;
+            if count%3==0 then row=UI.CreateHorizontalLayoutGroup(area); end
+            count=count+1;
+            button(row,name,function() open(name,side); end).SetFlexibleWidth(1);
+        end
+    end
+    label(resource.." in stock: "..tostring((nation.resourceStockpile or {})[resource] or 0),ResourceUIColor(resource));
+    local tabs=UI.CreateHorizontalLayoutGroup(area);
+    button(tabs,"Buy",function() open(resource,"sell"); end).SetFlexibleWidth(1);
+    button(tabs,"Sell",function() open(resource,"buy"); end).SetFlexibleWidth(1);
+    button(tabs,"My Offers",function() open(resource,"mine"); end).SetFlexibleWidth(1);
+    if pid~=nil then
+        button(area,"Create Offer",function()
+            game.CreateDialog(function(root,setMaxSize,setScrollable,dialogGame,closeDialog)
+                setMaxSize(420,440); setScrollable(false,true);
+                local box=UI.CreateVerticalLayoutGroup(root);
+                UI.CreateLabel(box).SetText("Create an offer for "..resource);
+                local selectedSide=side=="buy" and "sell" or "buy";
+                local kind=UI.CreateLabel(box);
+                local modes=UI.CreateHorizontalLayoutGroup(box);
+                button(modes,"Buy",function() selectedSide="buy";kind.SetText("Buying "..resource); end);
+                button(modes,"Sell",function() selectedSide="sell";kind.SetText("Selling "..resource); end);
+                kind.SetText((selectedSide=="buy" and "Buying " or "Selling ")..resource);
+                UI.CreateLabel(box).SetText("Quantity: 1–10 units");
+                local units=CreateWideTextInput(box,160).SetText("1");
+                UI.CreateLabel(box).SetText("Commerce per unit: 1–500");
+                local price=CreateWideTextInput(box,160).SetText("25");
+                local total=UI.CreateLabel(box);
+                local function checked()
+                    local q,p=tonumber(units.GetText()),tonumber(price.GetText());
+                    if q and q>=1 and q<=10 and q==math.floor(q) and p and p>=1 and p<=500 and p==math.floor(p) then return q,p; end
+                end
+                local function refresh()
+                    local q,p=checked();
+                    total.SetText(q and ("Total: "..tostring(q*p).." Commerce") or "Enter whole numbers within the limits.");
+                end
+                units.SetOnValueChanged(function() refresh(); end);
+                price.SetOnValueChanged(function() refresh(); end);
+                refresh();
+                button(box,"Post Offer",function()
+                    local q,p=checked(); if not q then refresh(); return; end
+                    local payload={type="postPublicResourceOrder",side=selectedSide,resource=resource,qty=q,price=p};
+                    closeDialog();action("Posting resource offer...",payload);
+                end);
+                button(box,"Back",function() closeDialog(); end);
+            end);
+        end);
+    end
+    local list={};
+    for _,o in ipairs(resources.publicOrders or {}) do
+        if (side=="mine" and o.owner==pid) or (side~="mine" and o.resource==resource and o.side==side) then list[#list+1]=o; end
+    end
+    table.sort(list,function(a,b)
+        if side=="sell" and a.price~=b.price then return a.price<b.price; end
+        if side=="buy" and a.price~=b.price then return a.price>b.price; end
+        return a.id<b.id;
+    end);
+    local pages=math.max(1,math.ceil(#list/6));
+    page=math.max(1,math.min(page,pages));
+    label(side=="mine" and "YOUR OPEN OFFERS" or (side=="sell" and ("SELLERS OF "..resource) or ("BUYERS OF "..resource)),"#82CFFF");
+    if #list==0 then label("No open offers here."); end
+    for i=(page-1)*6+1,math.min(page*6,#list) do
+        local o=list[i];
+        local total=o.qty*o.price;
+        label(GetPlayerName(game,o.owner)..(o.side=="sell" and " sells " or " buys ")..o.qty.." "..o.resource);
+        label(o.price.." Commerce/unit | "..total.." total","#FFD166");
+        if o.owner==pid then
+            button(area,"Cancel Offer",function() action("Canceling offer...",{type="cancelPublicResourceOrder",id=o.id}); end);
+        elseif pid~=nil then
+            button(area,o.side=="sell" and "Review Purchase" or "Review Sale",function()
+                game.CreateDialog(function(root,setMaxSize,setScrollable,dialogGame,closeDialog)
+                    setMaxSize(380,250);
+                    local box=UI.CreateVerticalLayoutGroup(root);
+                    UI.CreateLabel(box).SetText((o.side=="sell" and "Buy " or "Sell ")..o.qty.." "..o.resource.." for "..total.." Commerce?");
+                    button(box,"Confirm Trade",function() closeDialog(); action("Completing trade...",{type="fillPublicResourceOrder",id=o.id}); end);
+                    button(box,"Back",function() closeDialog(); end);
+                end);
+            end);
+        end
+    end
+    if pages>1 then
+        label("Page "..page.." / "..pages);
+        local nav=UI.CreateHorizontalLayoutGroup(area);
+        if page>1 then button(nav,"Previous",function() open(resource,side,page-1); end); end
+        if page<pages then button(nav,"Next",function() open(resource,side,page+1); end); end
+    end
+end
+
+function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marketPage)
     local area = CreateContentArea(parent);
     local data = Mod.PublicGameData or {};
     local economy = data.globalEconomy or {};
@@ -4381,8 +4496,29 @@ function ShowResourcesMenu(parent, game)
     local nation = ourID ~= nil and (economy.nations or {})[ourID] or {};
 
     UI.CreateLabel(area).SetText("STRATEGIC RESOURCES").SetColor("#67D5FF");
-    UI.CreateLabel(area).SetText("SPENDING WARNING: Mod purchases deduct Commerce immediately. Keep enough available for any War.app city orders.").SetColor("#FFB366");
+    UI.CreateLabel(area).SetText("Mod purchases deduct Commerce immediately. Keep enough available for War.app city orders.").SetColor("#FFB366");
     UFIndustryShortcut(area,parent,game,ShowResourcesMenu);
+    view=view or "stock";
+    if GetClientSetting("ResourcesEnabled",true)~=true or resources.enabled==false then
+        UI.CreateLabel(area).SetText("The host has disabled Strategic Resources."); return;
+    end
+    local row=UI.CreateHorizontalLayoutGroup(area);
+    local function tab(container,title,key)
+        UI.CreateButton(container).SetText(title).SetPreferredHeight(42).SetOnClick(function() ShowResourcesMenu(parent,game,key); end);
+    end
+    local trading=GetClientSetting("ResourceTradingEnabled",true)==true and not (game.Settings and game.Settings.CommerceGame==false);
+    if view~="stock" then tab(row,"Stockpile","stock"); end
+    if view~="sites" then tab(row,"Map Sites","sites"); end
+    if trading and view~="market" then tab(row,"Public Market","market"); end
+    local more=UI.CreateHorizontalLayoutGroup(area);
+    if ourID and view~="build" then tab(more,"Develop","build"); end
+    if trading and ourID and view~="contracts" then tab(more,"Private Deals","contracts"); end
+    UI.CreateButton(more).SetText("Help").SetOnClick(function() ShowHowItWorks(parent,false,function() ShowResourcesMenu(parent,game,view,marketResource,marketSide,marketPage); end); end);
+    if view=="market" and trading then
+        UFPublicResourceMarket(area,parent,game,resources,nation,ourID,marketResource,marketSide,marketPage);
+        return;
+    end
+    if view=="sites" then
     UI.CreateLabel(area).SetText("RESOURCE DIRECTORY").SetColor("#FFD166");
     UI.CreateLabel(area).SetText("Resource locations and owners are public. Filter the list, then tap SHOW to find a location.").SetColor("#BBBBBB");
     local ownership=resources.owners or {};
@@ -4405,13 +4541,13 @@ function ShowResourcesMenu(parent, game)
     for i,item in ipairs(groups) do
         if (i-1)%2==0 then row=UI.CreateHorizontalLayoutGroup(area); end
         local value,label=item[1],item[2];
-        UI.CreateButton(row).SetText((ResourceCatalogFilter==value and "▶ " or "")..label).SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function() ResourceCatalogFilter=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game);end);
+        UI.CreateButton(row).SetText((ResourceCatalogFilter==value and "▶ " or "")..label).SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function() ResourceCatalogFilter=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game,"sites");end);
     end
     UI.CreateLabel(area).SetText("FILTER RESOURCE TYPE").SetColor("#82CFFF");
     local types={"All"};for _,name in ipairs(RESOURCE_UI_TYPES) do if ResourceTypeAvailable(name) then table.insert(types,name); end end
     for i,name in ipairs(types) do
         if (i-1)%3==0 then row=UI.CreateHorizontalLayoutGroup(area);end
-        local value=name;UI.CreateButton(row).SetText((ResourceCatalogType==name and "▶ " or "")..name).SetFlexibleWidth(1).SetPreferredHeight(38).SetOnClick(function()ResourceCatalogType=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game);end);
+        local value=name;UI.CreateButton(row).SetText((ResourceCatalogType==name and "▶ " or "")..name).SetFlexibleWidth(1).SetPreferredHeight(38).SetOnClick(function()ResourceCatalogType=value;ResourceCatalogPage=1;ShowResourcesMenu(parent,game,"sites");end);
     end
     local matches={};
     for tid,nodes in pairs(resources.territories or {}) do
@@ -4432,7 +4568,7 @@ function ShowResourcesMenu(parent, game)
         UI.CreateLabel(area).SetText("Owner: "..ownerName.." | "..table.concat(item.parts,", ")).SetColor(item.owner==ourID and "#8FD694" or "#BBBBBB");
         local actions=UI.CreateHorizontalLayoutGroup(area);
         UI.CreateButton(actions).SetText("SHOW ON MAP").SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function()if UFMenuClose then UFMenuClose();end;game.HighlightTerritories({tid});end);
-        if item.owner==ourID then
+        if ourID and item.owner==ourID then
             local upgrades={};local max=math.max(1,math.min(5,tonumber(GetClientSetting("ResourceFacilityMaxLevel",5)) or 5));
             for _,name in ipairs(RESOURCE_UI_TYPES)do local lvl=tonumber(item.nodes[name]) or 0;if ResourceTypeAvailable(name) and lvl>0 and lvl<max then table.insert(upgrades,{name=name,level=lvl});end end
             if #upgrades>0 then UI.CreateButton(actions).SetText("UPGRADE").SetFlexibleWidth(1).SetPreferredHeight(40).SetOnClick(function()
@@ -4451,100 +4587,16 @@ function ShowResourcesMenu(parent, game)
     if #matches==0 then UI.CreateLabel(area).SetText("No locations match. Try ALL NATIONS or another resource type.").SetColor("#BBBBBB");end
     if pages>1 then
         local nav=UI.CreateHorizontalLayoutGroup(area);
-        UI.CreateButton(nav).SetText("PREVIOUS").SetInteractable(ResourceCatalogPage>1).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage-1;ShowResourcesMenu(parent,game);end);
-        UI.CreateButton(nav).SetText("NEXT").SetInteractable(ResourceCatalogPage<pages).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage+1;ShowResourcesMenu(parent,game);end);
+        UI.CreateButton(nav).SetText("PREVIOUS").SetInteractable(ResourceCatalogPage>1).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage-1;ShowResourcesMenu(parent,game,"sites");end);
+        UI.CreateButton(nav).SetText("NEXT").SetInteractable(ResourceCatalogPage<pages).SetOnClick(function()ResourceCatalogPage=ResourceCatalogPage+1;ShowResourcesMenu(parent,game,"sites");end);
     end
-    UI.CreateLabel(area).SetText("RESOURCE USES").SetColor("#FFD166");
-    UI.CreateLabel(area).SetText("Oil + Iron: Airports and Tanks. Oil: Drones. Each Recruiter level: +1 Oil, +1 Food, +1 Iron maintenance per turn.").SetColor("#BBBBBB");
-    UI.CreateLabel(area).SetText("Gas and Coal support the economy. When industry is on: Copper builds Power Grids, Iron builds chip factories, and Rare Earths make chips. Surplus resources fill your stockpile or can be traded.").SetColor("#BBBBBB");
-    UI.CreateLabel(area).SetText("Production − Need = Net. Stockpiles cover a negative Net before a shortage penalty applies.").SetColor("#82CFFF");
-    UI.CreateLabel(area).SetText("Trading limits: 20 pending offers per nation; 64 active contracts per nation. One active supply contract per resource and seller/buyer pair. Resolve or cancel an existing entry before replacing it.").SetColor("#BBBBBB");
-    UI.CreateLabel(area).SetText("Per uncovered unit: Oil −15 readiness; Food −10 readiness and +3 unrest; Iron −12 readiness. Gas −5 readiness and −"..tostring(GetClientSetting("ResourceShortagePenaltyPercent",3)).."% Commerce; Coal/Copper −2% Commerce; Rare Earths −3 readiness / −1% Commerce; Lithium −2 readiness / −1% Commerce. National caps still apply.").SetColor("#FFB366");
-
+        return;
+    end
     if IsViewerMode(game) then
-        ShowViewerModeNotice(area, "Viewer mode: resource production exists normally, but personal stockpiles, trades, Recruiters, and facility actions require an active player.");
+        ShowViewerModeNotice(area,"Viewer mode: browse public listings and map sites.");
         return;
     end
-
-    if GetClientSetting("ResourcesEnabled", true) ~= true then
-        UI.CreateLabel(area).SetText("The host has disabled Strategic Resources.");
-        return;
-    end
-
-    UI.CreateLabel(area).SetText("NATIONAL RESOURCE STATUS").SetColor("#8FD694");
-    UI.CreateLabel(area).SetText("Production / Need / Stockpile / Net").SetColor("#B0BEC5");
-
-    for _, resourceName in ipairs(RESOURCE_UI_TYPES) do
-        if ResourceTypeAvailable(resourceName) then
-            local production = tonumber((nation.resourceProduction or {})[resourceName]) or 0;
-            local effective = tonumber((nation.resourceEffective or {})[resourceName]) or production;
-            local need = tonumber((nation.resourceRequirements or {})[resourceName]) or 0;
-            local recruiterLevels = nation.armyRecruiterLevels or 0;
-            if resourceName == "Oil" or resourceName == "Food" or resourceName == "Iron" then
-                need = need + recruiterLevels;
-            end
-
-            local balance = effective - need;
-            local stockpile = math.max(0, tonumber((nation.resourceStockpile or {})[resourceName]) or 0);
-            local uncoveredShortage = math.max(0, tonumber((nation.resourceShortages or {})[resourceName]) or 0);
-            local status = "STABLE";
-            local statusColor = "#D7D7D7";
-
-            if uncoveredShortage > 0 then
-                status = "SHORTAGE";
-                statusColor = "#FF6B6B";
-            elseif balance < 0 then
-                status = "STOCKPILE COVERED";
-                statusColor = "#FFD166";
-            elseif balance > 0 then
-                status = "SURPLUS";
-                statusColor = "#72D572";
-            end
-
-
-
-            local prefix = balance > 0 and "+" or "";
-            UI.CreateLabel(area).SetText(
-                resourceName .. "  |  "
-                .. tostring(production) .. " / " .. tostring(need)
-                .. "  |  Stock " .. tostring(stockpile)
-                .. "  |  " .. prefix .. tostring(balance)
-                .. "  " .. status
-            ).SetColor(ResourceUIColor(resourceName));
-            UI.CreateLabel(area).SetText("Status: "..status).SetColor(statusColor);
-        end
-    end
-
-    UI.CreateLabel(area).SetText("----------------------------------------");
-    UI.CreateLabel(area).SetText("NATIONAL EFFECTS").SetColor("#8AB4F8");
-
-    local penalty = nation.resourcePenaltyPercent or 0;
-    local readiness = nation.resourceMilitaryReadiness or 100;
-    local unrest = nation.resourceUnrest or 0;
-    local mobilizationBurden = nation.resourceMobilizationCommercePenaltyPercent or 0;
-
-    UI.CreateLabel(area).SetText(
-        "Readiness: " .. tostring(readiness) .. "%"
-        .. " | Commerce Penalty: -" .. tostring(penalty) .. "%"
-        .. " | Mobilization: -" .. tostring(mobilizationBurden) .. "%"
-        .. " | Unrest: " .. tostring(unrest)
-    );
-
-    local shortages = nation.resourceShortages or {};
-    local shortageParts = {};
-    for resourceName, amount in pairs(shortages) do
-        table.insert(shortageParts, resourceName .. " -" .. tostring(amount));
-    end
-    table.sort(shortageParts);
-    if #shortageParts > 0 then
-        UI.CreateLabel(area).SetText("SHORTAGES: " .. table.concat(shortageParts, ", ")).SetColor("#FF6B6B");
-    else
-        UI.CreateLabel(area).SetText("SHORTAGES: None").SetColor("#72D572");
-    end
-
-    UI.CreateLabel(area).SetText("Map/resource rules and detailed shortage mechanics are explained under How It Works.").SetColor("#B0BEC5");
-
-    UI.CreateLabel(area).SetText("----------------------------------------");
+    if view=="build" then
     UI.CreateLabel(area).SetText("DEVELOP RESOURCE FACILITY");
     UI.CreateLabel(area).SetText("Choose a resource, select a territory, then confirm the build or upgrade. Full construction/refund rules are in How It Works.");
 
@@ -4658,11 +4710,44 @@ function ShowResourcesMenu(parent, game)
         end);
 
     UI.CreateLabel(area).SetText("----------------------------------------");
-    UI.CreateLabel(area).SetText("Recruiting Stations have moved to the Military tab.").SetColor("#D4AF37");
+        return;
+    end
+    if view~="contracts" then
+    UI.CreateLabel(area).SetText("NATIONAL RESOURCE STATUS").SetColor("#8FD694");
+    for _,name in ipairs(RESOURCE_UI_TYPES) do
+        if ResourceTypeAvailable(name) then
+            local production=(nation.resourceProduction or {})[name] or 0;
+            local effective=(nation.resourceEffective or {})[name] or production;
+            local need=(nation.resourceRequirements or {})[name] or 0;
+            if name=="Oil" or name=="Food" or name=="Iron" then need=need+(nation.armyRecruiterLevels or 0); end
+            local shortage=(nation.resourceShortages or {})[name] or 0;
+            local balance=effective-need;
+            local line=name..": "..tostring((nation.resourceStockpile or {})[name] or 0).." in stock | "..string.format("%+d",balance).."/turn";
+            if shortage>0 then line=line.." | SHORTAGE: "..shortage; end
+            UI.CreateLabel(area).SetText(line).SetColor(shortage>0 and "#FF6B6B" or ResourceUIColor(name));
+        end
+    end
 
+    UI.CreateLabel(area).SetText("----------------------------------------");
+    UI.CreateLabel(area).SetText("NATIONAL EFFECTS").SetColor("#8AB4F8");
+
+    local penalty = nation.resourcePenaltyPercent or 0;
+    local readiness = nation.resourceMilitaryReadiness or 100;
+    local unrest = nation.resourceUnrest or 0;
+    local mobilizationBurden = nation.resourceMobilizationCommercePenaltyPercent or 0;
+
+    UI.CreateLabel(area).SetText(
+        "Readiness: " .. tostring(readiness) .. "%"
+        .. " | Commerce Penalty: -" .. tostring(penalty) .. "%"
+        .. " | Mobilization: -" .. tostring(mobilizationBurden) .. "%"
+        .. " | Unrest: " .. tostring(unrest)
+    );
+
+        return;
+    end
     if GetClientSetting("ResourceTradingEnabled", true) == true then
         UI.CreateLabel(area).SetText("----------------------------------------");
-        UI.CreateLabel(area).SetText("RESOURCE MARKET & TRADE").SetColor("#64B5F6");
+        UI.CreateLabel(area).SetText("PRIVATE SUPPLY CONTRACTS").SetColor("#64B5F6");
         UI.CreateLabel(area).SetText("Create resource-for-Commerce contracts, review incoming offers, and manage active trades. Detailed timing rules are in How It Works.");
 
         local tradeResource = "Oil";
@@ -4753,7 +4838,7 @@ function ShowResourcesMenu(parent, game)
                 {type="proposeResourceTrade", targetPlayerID=targetPlayerID, resource=tradeResource, amount=tradeAmount, pricePerUnit=tradePrice},
                 function(result)
                     if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                    ShowResourcesMenu(parent, game);
+                    ShowResourcesMenu(parent, game, "contracts");
                 end
             );
         end);
@@ -4764,7 +4849,7 @@ function ShowResourcesMenu(parent, game)
                 {type="requestResourceTrade", targetPlayerID=targetPlayerID, resource=tradeResource, amount=tradeAmount, pricePerUnit=tradePrice},
                 function(result)
                     if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                    ShowResourcesMenu(parent, game);
+                    ShowResourcesMenu(parent, game, "contracts");
                 end
             );
         end);
@@ -4788,13 +4873,13 @@ function ShowResourcesMenu(parent, game)
                 UI.CreateButton(offerRow).SetText("ACCEPT").SetOnClick(function()
                     SafeSendGameCustomMessage(game, "Accepting resource trade...", {type="acceptResourceTrade", offerID=offerID}, function(result)
                         if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                        ShowResourcesMenu(parent, game);
+                        ShowResourcesMenu(parent, game, "contracts");
                     end);
                 end);
                 UI.CreateButton(offerRow).SetText("REJECT").SetOnClick(function()
                     SafeSendGameCustomMessage(game, "Rejecting resource trade...", {type="rejectResourceTrade", offerID=offerID}, function(result)
                         if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                        ShowResourcesMenu(parent, game);
+                        ShowResourcesMenu(parent, game, "contracts");
                     end);
                 end);
             end
@@ -4818,7 +4903,7 @@ function ShowResourcesMenu(parent, game)
                 UI.CreateButton(activeRow).SetText("CANCEL").SetOnClick(function()
                     SafeSendGameCustomMessage(game, "Canceling resource contract...", {type="cancelResourceTrade", tradeIndex=capturedIndex}, function(result)
                         if result ~= nil and result.message ~= nil then UI.Alert(result.message); end
-                        ShowResourcesMenu(parent, game);
+                        ShowResourcesMenu(parent, game, "contracts");
                     end);
                 end);
             end
@@ -4976,6 +5061,306 @@ end
 
 
 
+function ShowOlympicsMenu(parent,game,selected,revealStep,oddsUpdate)
+    local area=CreateContentArea(parent);
+    if not Olympics then
+        UI.CreateLabel(area).SetText("Olympics unavailable: UF_Olympics.lua did not load. Install the full mod update and reopen the game.");
+        return;
+    end
+    local data=Mod.PublicGameData or {};
+    local economy=data.globalEconomy or {};
+    local pid=GetLocalPlayerID(game);
+    local turn=Olympics.turn(data);
+    local games=economy.olympics;
+    oddsUpdate=oddsUpdate and oddsUpdate.turn==turn and oddsUpdate.phase=="Betting open" and oddsUpdate or nil;
+    local function label(message,color)
+        return UI.CreateLabel(area).SetText(message).SetColor(color or "#DDDDDD");
+    end
+    local pending=false;
+    local function send(payload)
+        if pending then return; end
+        pending=true;
+        SafeSendGameCustomMessage(game,"Updating Olympics...",payload,function(reply)
+            pending=false;
+            UI.Alert(reply and reply.message or "No response. Reopen Olympics to check the result.");
+            if reply and reply.success and not UI.IsDestroyed(area) then ShowOlympicsMenu(parent,game,selected); end
+        end);
+    end
+    local function numberField(caption,value)
+        label(caption);
+        local field=CreateWideTextInput(area,160);
+        field.SetText(tostring(value));
+        return field;
+    end
+    label("OLYMPICS","#FFD166");
+    if game.Settings and game.Settings.CommerceGame==false then label("The Olympics are available in Commerce games."); return; end
+    label("Turn "..turn.." | "..Olympics.phase(games,turn),"#82CFFF");
+    if not games then
+        if turn~=1 then label("The host did not schedule Olympics on Turn 1."); return; end
+        if not Olympics.isHost(game,pid) then
+            label("The host can schedule the Games here on Turn 1.");
+            return;
+        end
+        label("Choose the sports and base prizes. Publishing locks the schedule.");
+        local opens=numberField("Training opens on turn",3);
+        local closes=numberField("Last training turn",4);
+        local results=numberField("Medal results turn",6);
+        local bets=UI.CreateCheckBox(area).SetText("Allow betting with in-game Commerce").SetIsChecked(true);
+        local betOpens=numberField("First betting turn (blank = after training)","");
+        local betCloses=numberField("Last betting turn (blank = before results)","");
+        local choices={};
+        for index,sport in ipairs(Olympics.sports) do
+            local enabled=UI.CreateCheckBox(area).SetText(sport.name).SetIsChecked(index<=2);
+            local row=UI.CreateHorizontalLayoutGroup(area);
+            local function sportField(title,value)
+                local col=UI.CreateVerticalLayoutGroup(row);
+                UI.CreateLabel(col).SetText(title);
+                return CreateWideTextInput(col,90).SetText(tostring(value));
+            end
+            local purse=sportField("Base prize",1000);
+            local minTeams=sportField("Min teams",4);
+            local maxTeams=sportField("Max (0 = any)",0);
+            choices[#choices+1]={sport=sport.id,enabled=enabled,purse=purse,minTeams=minTeams,maxTeams=maxTeams};
+        end
+        local preview=label("","#82CFFF");
+        local previewed;
+        UI.CreateButton(area).SetText("PREVIEW SCHEDULE").SetOnClick(function()
+            local payload={type="olympicsPublish",opens=opens.GetText(),closes=closes.GetText(),results=results.GetText(),betting=bets.GetIsChecked(),betOpens=betOpens.GetText(),betCloses=betCloses.GetText(),events={}};
+            for _,item in ipairs(choices) do
+                if item.enabled.GetIsChecked() then
+                    payload.events[item.sport]={purse=item.purse.GetText(),minTeams=item.minTeams.GetText(),maxTeams=item.maxTeams.GetText()};
+                end
+            end
+            local draft={};
+            local ok,message=Olympics.publish(game,draft,turn,pid,payload);
+            if not ok then previewed=nil; preview.SetText(message); return; end
+            previewed=payload;
+            local lines={"Training: Turns "..draft.olympics.opens.."–"..draft.olympics.closes.." | Results: Turn "..draft.olympics.results};
+            local first,last=Olympics.betWindow(draft.olympics);
+            if first then lines[#lines+1]="Betting: Turns "..first.."–"..last; end
+            for _,event in ipairs(draft.olympics.events) do
+                local maxTeams=Olympics.maxTeams(event);
+                lines[#lines+1]=event.name..": "..event.purse.." Commerce | Teams: "..Olympics.minTeams(event).." min, "..(maxTeams>0 and maxTeams or "unlimited").." max";
+            end
+            preview.SetText(table.concat(lines,"\n"));
+        end);
+        UI.CreateButton(area).SetText("PUBLISH PREVIEWED SCHEDULE").SetOnClick(function()
+            if not previewed then UI.Alert("Preview the schedule first."); return; end
+            send(previewed);
+        end);
+        return;
+    end
+    label("Training: Turns "..games.opens.."–"..games.closes.." | Results: Turn "..games.results);
+    local firstBet,lastBet=Olympics.betWindow(games);
+    if firstBet then label("Betting: Turns "..firstBet.."–"..lastBet.." | In-game Commerce only."); end
+    local commerce,recruit=Olympics.boost(economy,turn,pid);
+    if commerce>0 then label("Your active medal boost: +"..commerce.."% Commerce and +"..recruit.."% Recruiter output","#79D279"); end
+    if games.settled and revealStep==nil then
+        local totals, standings={}, {};
+        for _,sport in ipairs(games.events) do
+            for rank,medal in ipairs(sport.medals or {}) do
+                local record=totals[medal.pid];
+                if not record then
+                    record={pid=medal.pid,0,0,0}; totals[medal.pid]=record; standings[#standings+1]=record;
+                end
+                record[rank]=record[rank]+1;
+            end
+        end
+        table.sort(standings,function(a,b)
+            for rank=1,3 do if a[rank]~=b[rank] then return a[rank]>b[rank]; end end
+            return a.pid<b.pid;
+        end);
+        label("MEDAL TABLE","#FFD166");
+        if #standings==0 then label("No medals awarded."); end
+        for _,record in ipairs(standings) do
+            label(GetPlayerName(game,record.pid).." | Gold "..record[1].." | Silver "..record[2].." | Bronze "..record[3]);
+        end
+    end
+    local event=games.events[1];
+    for _,item in ipairs(games.events) do
+        if item.id==selected then event=item; end
+        local id=item.id;
+        local inEvent=pid and item.training[pid]~=nil and ((item.eligibleAtClose and item.eligibleAtClose[pid]) or (not item.eligibleAtClose and Olympics.eligible(game,economy,pid)));
+        local status=pid and (inEvent and " | In: YES" or " | In: NO") or "";
+        UI.CreateButton(area).SetText(item.name..status).SetOnClick(function() ShowOlympicsMenu(parent,game,id); end);
+    end
+    selected=event.id;
+    label(event.name,"#FFD166");
+    local presentation=Olympics.presentation[event.id];
+    if presentation then label(presentation.venue,"#82CFFF"); end
+    if not games.settled and turn>games.closes then
+        label("ENTRIES LOCKED | Medals revealed on Turn "..games.results,"#FFD166");
+    end
+    local minTeams,maxTeams=Olympics.minTeams(event),Olympics.maxTeams(event);
+    local entries,totalWeight=Olympics.entries(game,economy,event);
+    local myTraining=pid and event.training[pid] or 0;
+    local function roster()
+        local current={};
+        for _,entry in ipairs(entries) do current[entry.pid]=entry; end
+        local ids={};
+        for id in pairs((economy.nations or {})) do ids[#ids+1]=id; end
+        table.sort(ids,function(a,b)
+            local function inEvent(id)
+                if event.eligibleAtClose then return event.eligibleAtClose[id]==true end
+                return current[id]~=nil
+            end
+            if inEvent(a)~=inEvent(b) then return inEvent(a) end
+            return GetPlayerName(game,a)<GetPlayerName(game,b);
+        end);
+        label("ROSTER — IN EVENT?","#82CFFF");
+        for _,id in ipairs(ids) do
+            local entry=current[id];
+            local joined;
+            if event.eligibleAtClose then joined=event.eligibleAtClose[id]==true else joined=entry~=nil end
+            local detail=joined and "YES" or "NO";
+            if joined then
+                detail=detail.." | "..tostring(event.training[id]).." Commerce";
+                if not games.settled and entry then detail=detail..string.format(" | %.1f%% gold",100*entry.weight/totalWeight); end
+            elseif event.training[id] then
+                detail=detail.." | Ineligible";
+            end
+            label(GetPlayerName(game,id)..(id==pid and " (you)" or "").." — "..detail,joined and "#79D279" or "#BBBBBB");
+        end
+    end
+    if event.cancelled then label("Cancelled: fewer than "..minTeams.." eligible nations. Training and bets refunded."); roster(); return; end
+    if event.medals then
+        label((presentation and presentation.finish or "FINAL RESULTS").." | TURN "..tostring(games.settledTurn or games.results),"#FFD166");
+        if presentation then label(presentation.reveal); end
+        local shown=revealStep or #event.medals;
+        local medalColors={"#FFD166","#DDE6F0","#E5A672"};
+        for rank=#event.medals,1,-1 do
+            if rank>#event.medals-shown then
+                local medal=event.medals[rank];
+                label(Olympics.medalNames[rank]..": "..GetPlayerName(game,medal.pid).." | "..medal.prize.." Commerce",medalColors[rank]);
+            end
+        end
+        if shown<#event.medals then
+            local rank=#event.medals-shown;
+            UI.CreateButton(area).SetText("REVEAL "..string.upper(Olympics.medalNames[rank])).SetOnClick(function()
+                ShowOlympicsMenu(parent,game,event.id,shown+1);
+            end);
+            return;
+        end
+        UI.CreateButton(area).SetText("REPLAY MEDAL REVEAL").SetOnClick(function()
+            ShowOlympicsMenu(parent,game,event.id,0);
+        end);
+        if pid and event.bets[pid] then
+            local payout=(event.betPayouts or {})[pid] or 0;
+            label("Your bet: "..event.bets[pid].amount.." | "..(event.betRefunded and "Refund: " or "Returned: ")..payout.." Commerce");
+        end
+        label("Medal boosts apply for two turns after results. Only your strongest medal counts.");
+        roster(); return;
+    end
+    local phase=Olympics.phase(games,turn);
+    local validPot=event.purse;
+    for _,entry in ipairs(entries) do validPot=validPot+entry.amount; end
+    local prizes=Olympics.prizes(validPot,math.max(minTeams,#entries));
+    label("Eligible teams: "..#entries.." | Minimum: "..minTeams.." | Prize pool: "..validPot.." Commerce");
+    if maxTeams>0 then label("Spots taken: "..Olympics.occupiedSeats(event).." / "..maxTeams); else label("No maximum team limit."); end
+    label("Gold "..prizes[1].." | Silver "..prizes[2]..(prizes[3] and " | Bronze "..prizes[3] or " | No bronze for two teams."));
+    if (event.baseTeamWeight or 0)>0 then label("Each team gets a starting chance. More training helps, with diminishing returns."); end
+    label("Medal boosts for two turns: Gold +10% Commerce / +15% Recruiters; Silver +6% / +10%; Bronze +3% / +5%.");
+    local active=pid and Olympics.eligible(game,economy,pid);
+    if active then label("You’re in: "..(myTraining>0 and "YES" or "NO").." | Training: "..myTraining.." | Available: "..(GetPlayerGold(game,pid) or 0)); end
+    local full=maxTeams>0 and Olympics.occupiedSeats(event)>=maxTeams;
+    if active and phase=="Training open" and full and myTraining==0 then
+        label("All team spots are taken.");
+    elseif active and phase=="Training open" then
+        local amount=numberField("Additional training spend (Commerce)",100);
+        local estimate=label("","#82CFFF");
+        local function refresh()
+            local extra=tonumber(amount.GetText());
+            if not extra or extra<1 or extra>1000000000 or extra~=math.floor(extra) then estimate.SetText("Enter a positive whole amount."); return; end
+            local commitment=myTraining+extra;
+            local weight=Olympics.teamWeight(event,commitment);
+            local odds=100*weight/(totalWeight-Olympics.teamWeight(event,myTraining)+weight);
+            local count=#entries+(myTraining==0 and 1 or 0);
+            local future=Olympics.prizes(validPot+extra,count);
+            local net=string.format("If held now: gold %+.0f | silver %+.0f",future[1]-commitment,future[2]-commitment);
+            if future[3] then net=net..string.format(" | bronze %+.0f",future[3]-commitment); end
+            if count>#future then net=net..string.format(" | no medal −%.0f",commitment); end
+            estimate.SetText(count<minTeams and ("Need "..minTeams.." teams to run. Training is refunded if cancelled.") or
+                string.format("Estimated chance of gold: %.1f%%. ",odds)..net.." Commerce.");
+        end
+        amount.SetOnValueChanged(refresh);
+        refresh();
+        UI.CreateButton(area).SetText("COMMIT TRAINING").SetOnClick(function()
+            send({type="olympicsTrain",event=event.id,amount=amount.GetText()});
+        end);
+    elseif phase=="Betting open" then
+        label("Gold chance comes from training. Payout odds change as players place bets.");
+        if not IsViewerMode(game) then
+            UI.CreateButton(area).SetText("REFRESH BETTING ODDS").SetOnClick(function()
+                if pending then return; end
+                pending=true;
+                SafeSendGameCustomMessage(game,"Checking betting odds...",{type="olympicsOdds",event=event.id},function(reply)
+                    pending=false;
+                    if UI.IsDestroyed(area) then return; end
+                    if not reply or not reply.success then
+                        UI.Alert(reply and reply.message or "Could not refresh betting odds.");
+                    elseif reply.phase~="Betting open" then
+                        UI.Alert("Betting has now closed. Reopen Olympics to see the latest turn.");
+                    else
+                        ShowOlympicsMenu(parent,game,event.id,nil,reply);
+                    end
+                end);
+            end);
+        end
+        local eligible={};
+        for _,entry in ipairs(entries) do eligible[entry.pid]=true; end
+        local function betTotals(pick)
+            if not oddsUpdate then return Olympics.betTotals(event,pick,eligible); end
+            local total,backed=0,0;
+            for team,amount in pairs(oddsUpdate.stakes or {}) do
+                local id=tonumber(team);
+                if id and eligible[id] then
+                    total=total+amount;
+                    if id==pick then backed=amount; end
+                end
+            end
+            return total,backed;
+        end
+        local pool=betTotals(nil);
+        label("Current betting pool: "..pool.." Commerce","#82CFFF");
+        for _,entry in ipairs(entries) do
+            local _,backed=betTotals(entry.pid);
+            local quote=backed>0 and string.format("%.2f× return",pool/backed) or "No bets yet";
+            label(string.format("%s | %.1f%% gold | %s",GetPlayerName(game,entry.pid),100*entry.weight/totalWeight,quote));
+        end
+        if #entries<minTeams then label("Fewer than "..minTeams.." eligible nations remain. Stakes will be refunded if the event is cancelled.");
+        elseif active and myTraining>0 then label("You cannot bet on an event you entered.");
+        elseif active then
+            local existing=event.bets[pid];
+            if oddsUpdate then existing=oddsUpdate.myBet; end
+            local pick=existing and existing.pick or nil;
+            local amount=numberField("Bet amount (Commerce)",100);
+            local preview=label("Choose a team to win gold.","#82CFFF");
+            local function refresh()
+                if not pick then return; end
+                local n=tonumber(amount.GetText());
+                if not n or n<1 or n>1000000000 or n~=math.floor(n) then preview.SetText("Enter a positive whole amount."); return; end
+                local pool,backed=betTotals(pick);
+                local stake=n+(existing and existing.amount or 0);
+                local returned=math.floor((pool+n)*(stake/(backed+n)));
+                preview.SetText(GetPlayerName(game,pick)..": if gold, estimated return "..returned.." Commerce including your stake. If this pick loses, you risk "..stake..". The pool can change.");
+            end
+            amount.SetOnValueChanged(refresh);
+            for _,entry in ipairs(entries) do
+                local team=entry.pid;
+                if not existing or team==existing.pick then
+                    UI.CreateButton(area).SetText("Back "..GetPlayerName(game,team)).SetOnClick(function() pick=team; refresh(); end);
+                end
+            end
+            refresh();
+            UI.CreateButton(area).SetText("PLACE GOLD-MEDAL BET").SetOnClick(function()
+                if not pick then UI.Alert("Choose a team first."); return; end
+                send({type="olympicsBet",event=event.id,pick=pick,amount=amount.GetText()});
+            end);
+        end
+    end
+    roster();
+end
+
 function BuildMainTabs(
     tabsHost,
     contentHost,
@@ -5020,6 +5405,10 @@ function BuildMainTabs(
             ShowMilitaryMenu(contentHost, game);
         end);
     end
+
+    QueueTab("olympics", "Olympics", "#9B6A17", "#FFFFFF", function()
+        ShowOlympicsMenu(contentHost, game);
+    end);
 
     QueueTab("diplomacy", "Diplomacy", "#FF7D00", "#FFFFFF", function()
         ShowDiplomacyMenu(contentHost, game);
@@ -5325,37 +5714,24 @@ end
 
 function GetPendingEconomyTotal(data, playerID)
     local total=0;
-    for _,a in pairs(data.pendingInvestmentActions or {}) do
-        if a.playerID==playerID and a.paid==true then total=total+(tonumber(a.amount) or 0); end
-    end
+    for _,a in pairs(data.pendingInvestmentActions or {}) do if a.playerID==playerID and a.paid==true then total=total+(tonumber(a.amount) or 0); end end
     local e=data.globalEconomy or {};
-    for _,b in ipairs(((e.resources or {}).pendingBuilds) or {}) do
-        if b.playerID==playerID and b.paid==true then total=total+(tonumber(b.cost) or 0); end
-    end
-    for _,b in ipairs(((e.armyRecruiters or {}).pendingBuilds) or {}) do
-        if b.playerID==playerID and b.paid==true then total=total+(tonumber(b.cost) or 0); end
-    end
+    for _,b in ipairs(((e.resources or {}).pendingBuilds) or {}) do if b.playerID==playerID and b.paid==true then total=total+(tonumber(b.cost) or 0); end end
+    for _,b in ipairs(((e.armyRecruiters or {}).pendingBuilds) or {}) do if b.playerID==playerID and b.paid==true then total=total+(tonumber(b.cost) or 0); end end
     return math.floor(total+0.5);
 end
 
 function ShowPendingEconomyOrders(parent,game)
-    local area=CreateContentArea(parent); local data=Mod.PublicGameData or {}; local pid=GetLocalPlayerID(game);
+    local area=CreateContentArea(parent); local data=Mod.PublicGameData or {}; local pid=GetLocalPlayerID(game); local e=data.globalEconomy or {};
     UI.CreateLabel(area).SetText("PENDING MOD ORDERS").SetColor("#67D5FF");
     UI.CreateLabel(area).SetText("These orders are prepaid. Cancelling before turn advancement returns the listed Commerce immediately.").SetColor("#BBBBBB");
-    local found=false; local e=data.globalEconomy or {};
-    local function territoryName(tid) local t=game.Map and game.Map.Territories and game.Map.Territories[tid]; return t and t.Name or ("Territory "..tostring(tid)); end
-    for i,b in ipairs(((e.resources or {}).pendingBuilds) or {}) do
-        if b.playerID==pid then found=true; local index=i;
-            UI.CreateLabel(area).SetText(tostring(b.resource or "Resource").." facility Lv."..tostring(b.toLevel or "?").." — "..territoryName(b.territoryID).." | "..tostring(b.cost or 0).." Commerce").SetColor("#FFD166");
-            UI.CreateButton(area).SetText("CANCEL & REFUND").SetOnClick(function() SafeSendGameCustomMessage(game,"Cancelling construction...",{type="cancelPendingConstruction",kind="resource",index=index},function(r) UI.Alert(r and r.message or "Processed."); ShowPendingEconomyOrders(parent,game); end); end);
-        end
-    end
-    for i,b in ipairs(((e.armyRecruiters or {}).pendingBuilds) or {}) do
-        if b.playerID==pid then found=true; local index=i;
-            UI.CreateLabel(area).SetText("Army Recruiter Lv."..tostring(b.toLevel or "?").." — "..territoryName(b.territoryID).." | "..tostring(b.cost or 0).." Commerce").SetColor("#FFD166");
-            UI.CreateButton(area).SetText("CANCEL & REFUND").SetOnClick(function() SafeSendGameCustomMessage(game,"Cancelling construction...",{type="cancelPendingConstruction",kind="recruiter",index=index},function(r) UI.Alert(r and r.message or "Processed."); ShowPendingEconomyOrders(parent,game); end); end);
-        end
-    end
+    local found=false; local function territoryName(tid) local t=game.Map and game.Map.Territories and game.Map.Territories[tid]; return t and t.Name or ("Territory "..tostring(tid)); end
+    for i,b in ipairs(((e.resources or {}).pendingBuilds) or {}) do if b.playerID==pid then found=true; local index=i;
+        UI.CreateLabel(area).SetText(tostring(b.resource or "Resource").." facility Lv."..tostring(b.toLevel or "?").." — "..territoryName(b.territoryID).." | "..tostring(b.cost or 0).." Commerce").SetColor("#FFD166");
+        UI.CreateButton(area).SetText("CANCEL & REFUND").SetOnClick(function() SafeSendGameCustomMessage(game,"Cancelling construction...",{type="cancelPendingConstruction",kind="resource",index=index},function(r) UI.Alert(r and r.message or "Processed."); ShowPendingEconomyOrders(parent,game); end); end); end end
+    for i,b in ipairs(((e.armyRecruiters or {}).pendingBuilds) or {}) do if b.playerID==pid then found=true; local index=i;
+        UI.CreateLabel(area).SetText("Army Recruiter Lv."..tostring(b.toLevel or "?").." — "..territoryName(b.territoryID).." | "..tostring(b.cost or 0).." Commerce").SetColor("#FFD166");
+        UI.CreateButton(area).SetText("CANCEL & REFUND").SetOnClick(function() SafeSendGameCustomMessage(game,"Cancelling construction...",{type="cancelPendingConstruction",kind="recruiter",index=index},function(r) UI.Alert(r and r.message or "Processed."); ShowPendingEconomyOrders(parent,game); end); end); end end
     for _,a in pairs(data.pendingInvestmentActions or {}) do if a.playerID==pid then found=true; UI.CreateLabel(area).SetText("Investment reservation | "..tostring(a.amount or 0).." Commerce — cancel from My Investments.").SetColor("#BA68C8"); end end
     if not found then UI.CreateLabel(area).SetText("No prepaid mod orders are pending.").SetColor("#8FD694"); end
     UI.CreateLabel(area).SetText("RECENT ECONOMY ACTIVITY").SetColor("#67D5FF"); local shown=0;
@@ -6069,8 +6445,8 @@ function ShowOverview(
             "% of partner Commerce income"
         );
 
-    UI.CreateLabel(area).SetText("Trade income is automatic at turn advancement. Agreements do not charge a recurring fee.").SetColor("#BBBBBB");
 
+    UI.CreateLabel(area).SetText("Trade income is automatic at turn advancement. Agreements do not charge a recurring fee.").SetColor("#BBBBBB");
 
     UI.CreateLabel(area)
         .SetText(
@@ -9913,7 +10289,7 @@ function ShowInvestments(
             "Create multinational development projects, invest in other nations, and track project outcomes."
         );
 
-    UI.CreateLabel(area).SetText("Investment funding is deducted immediately and reserved. Cancel a pending investment before turn advancement for a full refund.").SetColor("#FFB366");
+    UI.CreateLabel(area).SetText("Investment funding is deducted immediately and reserved. Cancel before turn advancement for a full refund.").SetColor("#FFB366");
 
 
     UI.CreateLabel(area)
@@ -12741,8 +13117,8 @@ function ShowNationalSetup(
             game.CreateDialog(function(root,setMaxSize,setScrollable,dialogGame,closeDialog)
                 setMaxSize(620,650); setScrollable(true);
                 local wrap=UI.CreateVerticalLayoutGroup(root);
-                ShowHowItWorks(wrap);
-                UI.CreateButton(wrap).SetText("Close").SetOnClick(closeDialog);
+                ShowHowItWorks(wrap,true);
+                UI.CreateButton(wrap).SetText("Close").SetOnClick(function() closeDialog(); end);
             end);
         end);
     end
@@ -13198,19 +13574,26 @@ function ShowIndustryMenu(parent,game,back)
     UFIndustryRequirements(area);
 end
 
-function ShowHowItWorks(parent)
-    local area=CreateContentArea(parent);
+function ShowHowItWorks(parent,standalone,resourceBack)
+    local area=standalone==true and UI.CreateVerticalLayoutGroup(parent) or CreateContentArea(parent);
+    if resourceBack then UI.CreateButton(area).SetText("Back to Resources").SetOnClick(function() resourceBack(); end); end
     local function Section(title,text,color)
         UI.CreateLabel(area).SetText(title).SetColor(color or "#FFD166");
         UI.CreateLabel(area).SetText(text).SetColor("#BBBBBB");
     end
+    Section("RESOURCES & TRADING","Stockpile shows your available units and net change per turn. Net is effective production minus need. Stockpiles cover deficits before shortage penalties apply. Map Sites lists resource locations; Develop lets you build or upgrade facilities.","#67D5FF");
+    Section("PUBLIC RESOURCE MARKET","Choose a resource, then Buy or Sell. The lowest asking price and highest buying price appear first. Each offer trades one time, in full. Posting reserves the seller's units or buyer's Commerce. Cancel under My Offers to reclaim it; unfilled offers expire after five turns. Up to five open offers per nation, 1–10 units per offer and 1–500 Commerce per unit. UN embargoes block new listings and trades.","#FFD166");
+    Section("PRIVATE SUPPLY CONTRACTS","Private Deals handles recurring deliveries between nations. Up to 20 pending offers and 64 active contracts per nation. Only one active contract per resource and seller/buyer pair.","#FFD166");
+    Section("RESOURCE USES & SHORTAGES","Airports and tanks use Oil and Iron; drones use Oil. Each Recruiter level needs 1 Oil, Food and Iron per turn. Gas and Coal support the economy. If Industry is enabled, Copper builds grids, Iron builds chip factories, and Rare Earths make chips. Uncovered units: Oil -15 readiness; Food -10 readiness and +3 unrest; Iron -12 readiness; Gas -5 readiness and -"..tostring(GetClientSetting("ResourceShortagePenaltyPercent",3)).."% Commerce; Coal/Copper -2% Commerce; Rare Earths -3 readiness and -1% Commerce; Lithium -2 readiness and -1% Commerce. National caps apply.","#FFD166");
+    if resourceBack then return; end
     UI.CreateLabel(area).SetText("HOW UNITED FRONTIER WORKS").SetColor("#67D5FF");
     UI.CreateLabel(area).SetText("Deep strategy, simple controls: every action shows its cost, effect, and result.").SetColor("#FFFFFF");
-    Section("COMMERCE TIMING & CITY ORDERS", "United Frontier purchases and prepaid investments deduct Commerce immediately. Pending investments, Resource Facilities and Recruiters may be cancelled before turn advancement for a refund. War.app processes its own city-building orders separately and may cancel all city construction when the remaining Commerce cannot cover it. Check Pending Orders and keep enough spendable Commerce before committing your turn.", "#FFB366");
-    Section("TRADE AGREEMENT INCOME", "Trade agreement bonuses are automatic and have no recurring fee. The Overview shows base income, the exact trade bonus, and the expected combined income. Trade income is applied when the turn advances, so it may not be available early enough for War.app's own city-order validation.", "#81C784");
+    Section("COMMERCE TIMING & CITY ORDERS", "United Frontier purchases and prepaid investments deduct Commerce immediately. Pending investments, Resource Facilities and Recruiters may be cancelled before turn advancement for a refund. War.app processes its own city-building orders separately and may cancel all city construction when the remaining Commerce cannot cover it.", "#FFB366");
+    Section("TRADE AGREEMENT INCOME", "Trade agreement bonuses are automatic and have no recurring fee. Overview shows base income, exact trade bonus, and expected combined income. Trade income is applied when the turn advances.", "#81C784");
     Section("MARKETS — START HERE", "Buy shares & funds opens Stocks and Global ETF. My portfolio shows your holdings and links to Diplomacy, where a player’s Portfolio tab shows their shares and market value. Rankings & news includes stock leaders, estimated military and Commerce bands, and one combined news feed. Trade & investing tools holds agreements, projects, and AI Manager.", "#67D5FF");
     Section("GROWTH, BALANCED & DIVIDEND STOCKS", "New listings start at 125% of the income-based price for Growth, 100% for Balanced, and 65% for Dividend. For a 60 Commerce base, that is 75, 60, and 39. The base dividend pools are 2%, 4%, and 5% of owner income respectively; Dividend rises to 6% at 5% income growth or 7% at 15% growth. With 500 owner income, 100 total shares, and 10 shares held, that accrues 1, 2, or 2.5 Commerce per payout at standard rates. Host settings scale base payouts. Acquired businesses can add to the pool. Fractions carry forward, and already-listed share prices are set by the market.", "#79D279");
     Section("COMPANY CONFIDENCE", "Taxes, ideology, economic strategy, unrest and reforms affect confidence. Acquisitions can improve base confidence. An active Sanction Card costs 10 confidence points, and active UN sanctions cost another 10. Multiple cards do not stack with each other. Confidence affects price movement, so a penalty does not guarantee a price drop. The penalty clears when the sanction expires.", "#FFB366");
+    Section("OLYMPICS", "On Turn 1, the host chooses sports, dates, base prizes and whether betting is allowed from the Olympics tab. Add any affordable amount to your team. The host sets a minimum and optional maximum for each sport. Each team starts with equal draw weight and training improves odds with diminishing returns. Events with three or more eligible teams split prizes 50% / 30% / 20%; two-team events split 60% / 40% with no bronze. The best medal earns two turns of Commerce and Recruiter boosts after results. The host can set the first and last betting turns, after training and before results. Tap Refresh Betting Odds to fetch current estimated returns. Winning bettors split the separate pool by stake; more bets on a team can lower its payout multiplier without changing its chance of winning; you cannot bet on an event you entered. If an event has fewer eligible teams than its minimum, both pools are refunded. If nobody backs gold, all bets are refunded.", "#FFD166");
     Section("TOP 5 ETF HOLDINGS", "Shows up to five companies from the Global Market ETF's actual basket. The game has one ETF, and its holdings refresh every five turns.", "#D4AF37");
     Section("STOCK SALES & OWNERSHIP", "The first sale of newly issued shares pays the founder once: Growth 100%, Balanced 85%, Dividend 70%. Resales do not pay the founder again. Ongoing dividends are based on shares held. Compare last yield with price risk, and use whole shares when budgeting.", "#67D5FF");
     Section("EXAMPLE: SHARE PURCHASE", "Illustrative prices: 5 shares at 20 Commerce cost 100 before any applicable fees. If the price later reaches 24, the holding is worth 120. If it falls to 16, it is worth 80. You realize the gain or loss by selling; dividends depend on the company and game settings.", "#79D279");
@@ -13236,7 +13619,7 @@ end
 function ShowMilitaryMenu(parent,game)
     local area=CreateContentArea(parent); local state=UFPrivateMilitaryState();
     UI.CreateLabel(area).SetText("MILITARY").SetColor("#8FD694");
-    UI.CreateLabel(area).SetText("SPENDING WARNING: Purchases deduct Commerce immediately. Keep enough available for any War.app city orders.").SetColor("#FFB366");
+    UI.CreateLabel(area).SetText("Mod purchases deduct Commerce immediately. Keep enough available for War.app city orders.").SetColor("#FFB366");
     UFIndustryShortcut(area,parent,game,ShowMilitaryMenu);
     UI.CreateLabel(area).SetText("Airports, Air Wings, Special Forces, Tank Battalions and Drones.").SetColor("#BBBBBB");
     UI.CreateButton(area).SetText("RECRUITMENT").SetPreferredHeight(40).SetOnClick(function() ShowArmyRecruitersMenu(parent,game); end);

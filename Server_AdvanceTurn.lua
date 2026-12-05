@@ -1,3 +1,5 @@
+require("UF_Olympics");
+local Olympics = UF_Olympics;
 require('UF_ConventionalMilitary');
 -- Forward declarations: turn hooks and earlier helpers share these local functions.
 local UFAIAtWar;
@@ -9092,8 +9094,7 @@ function ProcessPendingInvestmentActions(
                 end
 
                 if action.paid ~= true and amount > availableGold then
-                    amount =
-                        availableGold;
+                    amount = availableGold;
                 end
 
                 if amount > 0 then
@@ -9117,9 +9118,6 @@ function ProcessPendingInvestmentActions(
                         end
                     end
 
-                    -- New investment orders are paid when confirmed so they cannot
-                    -- unexpectedly consume Commerce needed by native city orders.
-                    -- Legacy saves still deduct here once.
                     if action.paid ~= true then
                         AddResourceChange(resourceChanges, playerID, -amount);
                     end
@@ -9202,12 +9200,10 @@ function ProcessPendingInvestmentActions(
 
                 end
 
-                -- Return any prepaid amount that could not fit in the project.
                 if action.paid == true and (action.amount or 0) > amount then
                     AddResourceChange(resourceChanges, playerID, (action.amount or 0) - amount);
                 end
             elseif action.paid == true and (action.amount or 0) > 0 then
-                -- The project closed or disappeared before processing.
                 AddResourceChange(resourceChanges, action.playerID, action.amount or 0);
             end
 
@@ -14819,7 +14815,9 @@ local function ProcessArmyRecruiterProduction(game, data, addNewOrder)
                 local c=(ex.contributions or {})[owner]; exerciseBonus=tonumber(c and c.bonusPercent) or 0;
             end
             local ideologyRecruiterModifier=GetIdeologyRecruiterModifierPercent(nation);
-            local productionMultiplier=math.max(0,100 + ideologyRecruiterModifier - recruiterPenalty + exerciseBonus);
+            local olympicRecruit=0;
+            if Olympics then local _,bonus=Olympics.boost(economy,Olympics.turn(data),owner); olympicRecruit=bonus; end
+            local productionMultiplier=math.max(0,100 + ideologyRecruiterModifier - recruiterPenalty + exerciseBonus + olympicRecruit);
             local armies = math.max(0, math.floor(base * level * readiness / 100 * productionMultiplier / 100 + 0.5));
             if armies > 0 then
                 -- A separate deploy order for every Recruiter made large games wait
@@ -14841,6 +14839,28 @@ local function ProcessArmyRecruiterProduction(game, data, addNewOrder)
             nil,
             nil
         ));
+    end
+end
+
+local function UFExpirePublicResourceOrders(data,resourceChanges)
+    local economy=data.globalEconomy;
+    local resources=economy and economy.resources;
+    local orders=resources and resources.publicOrders;
+    if not orders then return; end
+    for i=#orders,1,-1 do
+        local o=orders[i];
+        local nation=(economy.nations or {})[o.owner];
+        if (data.tradeTurn or 0)>=o.expires or not nation or nation.eliminated then
+            if nation and not nation.eliminated then
+                if o.side=="buy" then AddResourceChange(resourceChanges,o.owner,o.qty*o.price);
+                else
+                    nation.resourceStockpile=nation.resourceStockpile or {};
+                    local stock=nation.resourceStockpile;
+                    stock[o.resource]=(stock[o.resource] or 0)+o.qty;
+                end
+            end
+            table.remove(orders,i);
+        end
     end
 end
 
@@ -17746,6 +17766,27 @@ end
 -- MAIN TURN HOOK
 -- =========================================================
 
+local function UFProcessOlympicsTurn(game,data,resourceChanges)
+    if not Olympics then return; end
+    -- The next playable turn is one greater than the completed turn count.
+    local olympicTurn=Olympics.turn(data);
+    local economyForOlympics=data.globalEconomy;
+    if economyForOlympics and economyForOlympics.olympics then
+        Olympics.resolve(game,economyForOlympics,olympicTurn,function(pid,amount)
+            AddResourceChange(resourceChanges,pid,amount);
+        end);
+        for pid in pairs(economyForOlympics.olympics.boosts) do
+            if Olympics.eligible(game,economyForOlympics,pid) then
+                local bonus=Olympics.boost(economyForOlympics,olympicTurn,pid);
+                if bonus>0 then
+                    local added=math.floor(math.max(0,GetCommerceIncome(game,pid))*bonus/100+0.5);
+                    AddResourceChange(resourceChanges,pid,added);
+                end
+            end
+        end
+    end
+end
+
 function Server_AdvanceTurn_Start(
     game,
     addNewOrder
@@ -17806,6 +17847,9 @@ function Server_AdvanceTurn_Start(
 
     local resourceChanges =
         {};
+
+    UFProcessOlympicsTurn(game,data,resourceChanges);
+    UFExpirePublicResourceOrders(data,resourceChanges);
 
     -- Release prepaid manager funds into this turn's accounting. Purchases
     -- deduct from that balance normally; unspent funds are returned, not lost.

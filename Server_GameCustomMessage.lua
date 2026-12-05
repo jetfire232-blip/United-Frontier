@@ -1,3 +1,5 @@
+require("UF_Olympics");
+local Olympics = UF_Olympics;
 require('UF_ConventionalMilitary');
 -- =========================================================
 -- GLOBAL ECONOMY & DIPLOMACY
@@ -2294,6 +2296,7 @@ local function AddLedgerEvent(
     );
 end
 
+
 local function AddEconomyActivity(data, playerID, amount, category, description)
     data.economyActivity = data.economyActivity or {};
     table.insert(data.economyActivity, 1, {
@@ -2303,11 +2306,8 @@ local function AddEconomyActivity(data, playerID, amount, category, description)
         category = category or "Economy",
         description = description or "Economy activity"
     });
-    while #data.economyActivity > 300 do
-        table.remove(data.economyActivity);
-    end
+    while #data.economyActivity > 300 do table.remove(data.economyActivity); end
 end
-
 
 -- =========================================================
 -- GOLD
@@ -3339,6 +3339,89 @@ end
 
 
 
+local function UFHandlePublicResourceOrder(game,data,resources,pid,payload)
+    local function fail(message) return {success=false,message=message}; end
+    local function ok(message) return {success=true,message=message}; end
+    if not resources then return fail("Strategic resources are unavailable."); end
+    local nations=data.globalEconomy.nations;
+    local nation=nations[pid];
+    local orders=resources.publicOrders or {};
+    local turn=data.tradeTurn or 0;
+    local function stock(n)
+        n.resourceStockpile=n.resourceStockpile or {};
+        return n.resourceStockpile;
+    end
+    local function integer(value,limit)
+        local number=tonumber(value);
+        if number and number>=1 and number<=limit and number==math.floor(number) then return number; end
+    end
+    if payload.type=="cancelPublicResourceOrder" then
+        local id=integer(payload.id,2147483647);
+        for i,o in ipairs(orders) do
+            if o.id==id and o.owner==pid then
+                if o.side=="buy" then AddGold(game,pid,o.qty*o.price);
+                else local s=stock(nation); s[o.resource]=(s[o.resource] or 0)+o.qty; end
+                table.remove(orders,i);
+                return ok("Offer canceled. Your reserved assets were returned.");
+            end
+        end
+        return fail("Your offer is no longer open.");
+    end
+    if resources.enabled~=true or GetSetting("ResourcesEnabled",true)~=true or GetSetting("ResourceTradingEnabled",true)~=true
+        or (game.Settings and game.Settings.CommerceGame==false) then return fail("Resource trading is disabled."); end
+    if UNEmbargoActive(data,pid) then return fail("A UN embargo currently blocks your resource trades."); end
+    local function resourceAllowed(name)
+        return RESOURCE_TYPES[name]==true and (not IsAdvancedResource(name) or GetSetting("AdvancedResourcesEnabled",true)==true);
+    end
+    if payload.type=="postPublicResourceOrder" then
+        local side,name=payload.side,payload.resource;
+        if (side~="buy" and side~="sell") or type(name)~="string" or not resourceAllowed(name) then return fail("Choose a valid resource and offer type."); end
+        local qty,price=integer(payload.qty,10),integer(payload.price,500);
+        if not qty or not price then return fail("Use whole numbers: 1–10 units and 1–500 Commerce per unit."); end
+        local count=0;
+        for _,o in ipairs(orders) do if o.owner==pid then count=count+1; end end
+        if count>=5 or #orders>=100 then return fail("The open offer limit has been reached."); end
+        if side=="buy" then
+            if not RemoveGold(game,pid,qty*price) then return fail("Not enough Commerce to reserve for this offer."); end
+        else
+            local s=stock(nation);
+            if (s[name] or 0)<qty then return fail("Not enough "..name.." in your stockpile."); end
+            s[name]=s[name]-qty;
+        end
+        local id=resources.nextPublicOrderID or 1;
+        resources.nextPublicOrderID=id+1;
+        orders[#orders+1]={id=id,owner=pid,side=side,resource=name,qty=qty,price=price,expires=turn+5};
+        resources.publicOrders=orders;
+        return ok("Public offer posted. Assets stay reserved until filled, canceled, or expired.");
+    end
+    local id=integer(payload.id,2147483647);
+    for index,o in ipairs(orders) do
+        if o.id==id then
+            local other=nations[o.owner];
+            if o.owner==pid then return fail("You cannot fill your own offer."); end
+            if not other or other.eliminated or not PlayerAvailable(game,o.owner) or o.expires<=turn or not resourceAllowed(o.resource) then
+                return fail("This offer is no longer available.");
+            end
+            if UNEmbargoActive(data,o.owner) then return fail("A UN embargo currently blocks this offer."); end
+            local total=o.qty*o.price;
+            if o.side=="sell" then
+                if not RemoveGold(game,pid,total) then return fail("Not enough Commerce to buy this offer."); end
+                local s=stock(nation); s[o.resource]=(s[o.resource] or 0)+o.qty;
+                AddGold(game,o.owner,total);
+            else
+                local s=stock(nation);
+                if (s[o.resource] or 0)<o.qty then return fail("Not enough "..o.resource.." to fill this offer."); end
+                s[o.resource]=s[o.resource]-o.qty;
+                local theirs=stock(other); theirs[o.resource]=(theirs[o.resource] or 0)+o.qty;
+                AddGold(game,pid,total);
+            end
+            table.remove(orders,index);
+            return ok("Traded "..o.qty.." "..o.resource.." for "..total.." Commerce.");
+        end
+    end
+    return fail("This offer has already been filled or removed.");
+end
+
 function Server_GameCustomMessage(
     game,
     playerID,
@@ -3360,6 +3443,47 @@ function Server_GameCustomMessage(
         return;
     end
 
+
+    if payload.type=="olympicsOdds" then
+        if not Olympics then setReturn({success=false,message="The Olympics module did not load."}); return; end
+        local data=Mod.PublicGameData or {};
+        local games=(data.globalEconomy or {}).olympics;
+        local event;
+        for _,candidate in ipairs(games and games.events or {}) do
+            if candidate.id==payload.event then event=candidate; break; end
+        end
+        if not event then setReturn({success=false,message="This event is unavailable."}); return; end
+        local myBet=event.bets[playerID];
+        local stakes={};
+        for _,bet in pairs(event.bets) do
+            local key=tostring(bet.pick);
+            stakes[key]=(stakes[key] or 0)+bet.amount;
+        end
+        setReturn({success=true,turn=Olympics.turn(data),phase=Olympics.phase(games,Olympics.turn(data)),
+            stakes=stakes,myBet=myBet});
+        return;
+    end
+
+    if payload.type=="olympicsPublish" or payload.type=="olympicsTrain" or payload.type=="olympicsBet" then
+        if not Olympics then setReturn({success=false,message="The Olympics module did not load."}); return; end
+        local data=Mod.PublicGameData or {};
+        local economy=data.globalEconomy;
+        if not economy then setReturn({success=false,message="The game has not started."}); return; end
+        local turn=Olympics.turn(data);
+        local ok,message;
+        if payload.type=="olympicsPublish" then
+            ok,message=Olympics.publish(game,economy,turn,playerID,payload);
+        elseif game.Settings and game.Settings.CommerceGame==false then
+            ok,message=false,"The Olympics require a Commerce game.";
+        else
+            ok,message=Olympics.commit(game,economy,turn,playerID,payload,GetStoredGold(game,playerID),function(amount)
+                return RemoveGold(game,playerID,amount);
+            end);
+        end
+        if ok then Mod.PublicGameData=data; end
+        setReturn({success=ok,message=message});
+        return;
+    end
 
     UFConventionalMigration(game);
     if UFRetiredAction(payload) then setReturn({success=false,message="This military system has been removed from United Frontier."}); return; end
@@ -9143,7 +9267,7 @@ if amount > currentGold then
         success = false,
         message =
             "You do not have enough available Commerce.\n\n" ..
-            "Stored Gold: " ..
+            "Stored Commerce: " ..
             tostring(currentGold) ..
             "\nNew Investment: " ..
             tostring(amount)
@@ -9190,7 +9314,6 @@ table.insert(
         paid = true
     }
 );
-
 AddEconomyActivity(data, playerID, -amount, "Investment reserved",
     "Reserved " .. tostring(amount) .. " Commerce for " .. tostring(project.projectName or "investment project") .. ".");
 
@@ -9254,9 +9377,7 @@ if payload.type == "cancelPendingInvestment" then
                     or 0
                 );
 
-            if action.paid == true then
-                refundAmount = refundAmount + (action.amount or 0);
-            end
+            if action.paid == true then refundAmount = refundAmount + (action.amount or 0); end
 
             table.remove(
                 data.pendingInvestmentActions,
@@ -9301,31 +9422,21 @@ end
 -- CANCEL PREPAID MOD CONSTRUCTION
 -- =====================================================
 if payload.type == "cancelPendingConstruction" then
-    local kind = tostring(payload.kind or "");
-    local index = MakeInteger(payload.index);
-    local list = nil;
-    if kind == "resource" then
-        list = data.globalEconomy and data.globalEconomy.resources and data.globalEconomy.resources.pendingBuilds;
-    elseif kind == "recruiter" then
-        list = data.globalEconomy and data.globalEconomy.armyRecruiters and data.globalEconomy.armyRecruiters.pendingBuilds;
+    local kind=tostring(payload.kind or ""); local index=MakeInteger(payload.index); local list=nil;
+    if kind=="resource" then list=data.globalEconomy and data.globalEconomy.resources and data.globalEconomy.resources.pendingBuilds;
+    elseif kind=="recruiter" then list=data.globalEconomy and data.globalEconomy.armyRecruiters and data.globalEconomy.armyRecruiters.pendingBuilds; end
+    local order=list and index and list[index] or nil;
+    if order==nil or order.playerID~=playerID then setReturn({success=false,message="That pending construction order is no longer available."}); return; end
+    local refund=order.paid==true and math.max(0,math.floor(tonumber(order.cost) or 0)) or 0;
+    if kind=="recruiter" then
+        local recruiters=data.globalEconomy.armyRecruiters;
+        recruiters.territories[order.territoryID]=order.fromLevel and order.fromLevel>0 and order.fromLevel or nil;
+        recruiters.territories[tostring(order.territoryID)]=nil;
     end
-    local order = list and index and list[index] or nil;
-    if order == nil or order.playerID ~= playerID then
-        setReturn({success=false,message="That pending construction order is no longer available."}); return;
-    end
-    local refund = order.paid == true and math.max(0, math.floor(tonumber(order.cost) or 0)) or 0;
-    if kind == "recruiter" then
-        local recruiters = data.globalEconomy.armyRecruiters;
-        recruiters.territories[order.territoryID] = order.fromLevel and order.fromLevel > 0 and order.fromLevel or nil;
-        recruiters.territories[tostring(order.territoryID)] = nil;
-    end
-    table.remove(list, index);
-    if refund > 0 then AddGold(game, playerID, refund); end
-    AddEconomyActivity(data, playerID, refund, "Construction refund",
-        "Cancelled pending " .. kind .. " construction; " .. tostring(refund) .. " Commerce refunded.");
+    table.remove(list,index); if refund>0 then AddGold(game,playerID,refund); end
+    AddEconomyActivity(data,playerID,refund,"Construction refund","Cancelled pending "..kind.." construction; "..tostring(refund).." Commerce refunded.");
     CompactPublicGameDataForSave(data); Mod.PublicGameData=data;
-    setReturn({success=true,message="Pending construction cancelled. "..tostring(refund).." Commerce was refunded immediately."});
-    return;
+    setReturn({success=true,message="Pending construction cancelled. "..tostring(refund).." Commerce was refunded immediately."}); return;
 end
 
 -- =====================================================
@@ -11998,8 +12109,6 @@ end
         for r,need in pairs(consume) do local have=tonumber(nation.resourceStockpile[r]) or 0; if have<need then setReturn({success=false,message=UFMilitaryDisplayName(kind).." level "..tostring(newLevel).." requires "..UFResourceRequirementText(kind)..". Your "..r.." stockpile has "..tostring(have).."."}); return; end end
         for r,need in pairs(consume) do nation.resourceStockpile[r]=(tonumber(nation.resourceStockpile[r]) or 0)-need; end
         RemoveGold(game,playerID,cost);
-        AddEconomyActivity(data, playerID, -cost, "Military infrastructure",
-            UFMilitaryDisplayName(kind).." level "..tostring(newLevel).." purchased. Commerce deducted immediately.");
         state.assetCondition=state.assetCondition or {};
         local conditionKey=tostring(kind)..":"..tostring(territoryID);
         local cond=state.assetCondition[conditionKey] or {damage=0,disabledUntil=0};
@@ -12009,7 +12118,6 @@ end
 
 
         UFSaveOwnerMilitaryToPlayerData(playerID,pd,state);
-        CompactPublicGameDataForSave(data); Mod.PublicGameData=data;
         local req=UFResourceRequirementText(kind); local resourceText=req~="" and (" Resources consumed: "..req..".") or "";
         local visibilityText = " The existing map icon is upgraded; no duplicate icon is created.";
         setReturn({success=true,message=UFMilitaryDisplayName(kind).." level "..tostring(newLevel).." established at "..tostring(newLevel*10).." max HP. "..tostring(cost).." Commerce deducted."..resourceText..visibilityText}); return;
@@ -12146,8 +12254,6 @@ end
         if GetStoredGold(game, playerID) < cost then setReturn({success=false, message="You need " .. tostring(cost) .. " Commerce for Army Recruiter level " .. tostring(newLevel) .. "."}); return; end
         RemoveGold(game, playerID, cost);
         table.insert(recruiters.pendingBuilds, {playerID=playerID, territoryID=territoryID, fromLevel=currentLevel, toLevel=newLevel, cost=cost, paid=true, requestedTurn=data.tradeTurn or 0});
-        AddEconomyActivity(data, playerID, -cost, "Construction prepaid",
-            "Army Recruiter level "..tostring(newLevel).." scheduled. Commerce deducted immediately.");
         -- Reserve the level immediately to prevent duplicate purchases before the next turn.
         recruiters.territories[tostring(territoryID)] = nil;
         recruiters.territories[territoryID] = newLevel;
@@ -12233,8 +12339,6 @@ end
             paid = true,
             requestedTurn = data.tradeTurn or 0
         });
-        AddEconomyActivity(data, playerID, -cost, "Construction prepaid",
-            resourceName.." facility level "..tostring(newLevel).." scheduled. Commerce deducted immediately.");
 
         CompactPublicGameDataForSave(data);
         Mod.PublicGameData = data;
@@ -12247,6 +12351,13 @@ end
     -- =====================================================
     -- RESOURCE TRADE PROPOSAL
     -- =====================================================
+
+    if payload.type=="postPublicResourceOrder" or payload.type=="fillPublicResourceOrder" or payload.type=="cancelPublicResourceOrder" then
+        local result=UFHandlePublicResourceOrder(game,data,resourceData,playerID,payload);
+        if result.success then Mod.PublicGameData=data; end
+        setReturn(result);
+        return;
+    end
 
     if payload.type == "proposeResourceTrade" then
 

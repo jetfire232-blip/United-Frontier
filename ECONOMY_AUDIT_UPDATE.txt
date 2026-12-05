@@ -1,0 +1,13 @@
+UNITED FRONTIER — ECONOMY TIMING & ORDER SAFETY UPDATE
+
+1. Investment funding is deducted immediately when confirmed and marked prepaid. It is no longer deducted again during turn processing.
+2. Pending investments can be cancelled before turn advancement for an immediate full refund.
+3. Pending Resource Facility and Army Recruiter construction now appears in Pending Orders and can be cancelled for an immediate refund.
+4. Overview now separates available Commerce, prepaid pending orders, base income, automatic trade-agreement income, and expected combined income.
+5. Trade agreements are clearly identified as automatic turn income with no recurring fee.
+6. A player economy activity list records supported purchases and refunds.
+7. The vague turn event name "International investment activity" is replaced by "United Frontier economy settlement."
+8. Military, Resource, Investment, Overview, and How It Works screens warn that War.app city orders use remaining Commerce during War.app's own turn processing.
+
+LIMITATION
+War.app controls native city-building orders and its all-or-nothing insufficient-Commerce behavior. A mod cannot reorder or partially fulfill those native orders. This update prevents pending investments from becoming a surprise end-turn charge and gives players the information needed to reserve enough Commerce.

@@ -1,4 +1,6 @@
-# United Frontier — v16
+# United Frontier — v16 Economy Audit Update
+
+Economy timing update: investments are prepaid on confirmation, pending investments and scheduled Resource/Recruiter construction can be cancelled for refunds, and the Overview now displays exact trade income and prepaid orders. See ECONOMY_AUDIT_UPDATE.txt.
 
 Approval candidate: see APPROVAL_REVIEW.txt for completed checks and the remaining
 single-player/multiplayer tests. Common text fields are wider, duplicate resource

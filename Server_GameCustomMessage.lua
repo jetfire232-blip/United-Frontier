@@ -12174,7 +12174,7 @@ end
         state.pendingAirWings=state.pendingAirWings or {};
         state.pendingAirWings[territoryID]=(tonumber(state.pendingAirWings[territoryID]) or 0)+1;
         UFSaveOwnerMilitaryToPlayerData(playerID,pd,state);
-        setReturn({success=true,message="Air Wing purchased. Combat strength "..tostring(GetSetting("AirWingCombatStrength",25)).."; represents "..tostring(GetSetting("AircraftPerAirWing",25)).." aircraft. The unit will appear on the map when the turn advances. "..tostring(cost).." Commerce deducted."..(useChip and " 1 chip used." or "")}); return;
+        setReturn({success=true,message="Air Wing purchased. Combat strength "..tostring(GetSetting("AirWingCombatStrength",25)).."; represents "..tostring(GetSetting("AircraftPerAirWing",25)).." aircraft. The unit will appear on the map when the turn advances. Ongoing maintenance: 1 Oil per turn. "..tostring(cost).." Commerce deducted."..(useChip and " 1 chip used." or "")}); return;
     end
 
     if payload.type == "purchaseSpecialForces" then
@@ -12343,7 +12343,7 @@ end
         CompactPublicGameDataForSave(data);
         Mod.PublicGameData = data;
         local actionText = currentLevel <= 0 and "facility construction" or "facility upgrade";
-        setReturn({success=true, message=resourceName .. " " .. actionText .. " scheduled for next turn. " .. tostring(cost) .. " Commerce was deducted immediately."});
+        setReturn({success=true, message=resourceName .. " " .. actionText .. " scheduled for next turn. Production will increase from " .. tostring(currentLevel) .. " to " .. tostring(newLevel) .. " units per turn. " .. tostring(cost) .. " Commerce was deducted immediately."});
         return;
     end
 

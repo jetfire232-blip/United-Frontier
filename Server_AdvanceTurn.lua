@@ -6428,6 +6428,24 @@ function CleanupTradeData(
 
             removeProposal =
                 true;
+        elseif (data.tradeTurn or 0) - (tonumber(proposal.createdTurn) or (data.tradeTurn or 0)) >= 4 then
+
+
+            removeProposal =
+                true;
+
+
+            AddTradeHistory(
+                data,
+                "proposal_expired",
+                GetEconomicPlayerName(game, fromPlayerID) ..
+                "'s trade proposal to " ..
+                GetEconomicPlayerName(game, toPlayerID) ..
+                " expired after four turns without a response.",
+                fromPlayerID,
+                toPlayerID,
+                false
+            );
         end
 
 
@@ -14638,6 +14656,7 @@ local function RefreshResourceMapVisibility(game, data, addNewOrder)
     if resources == nil or resources.enabled ~= true then return; end
     local standing = game.ServerGame and game.ServerGame.LatestTurnStanding;
     if standing == nil or standing.Territories == nil then return; end
+
     local mods = {};
     for territoryID, nodes in pairs(resources.territories or {}) do
         local terr = standing.Territories[territoryID];
@@ -14703,6 +14722,43 @@ local function EmptyResourceTable()
     local t = {};
     for _, resourceName in ipairs(RESOURCE_NAMES) do t[resourceName] = 0; end
     return t;
+end
+
+-- Compatibility fallback for games created before the starting baseline was
+-- saved in Server_StartGame.  This runs before pending Turn 1 upgrades, so an
+-- upgrade remains additional production rather than becoming part of need.
+local function InitializeResourceRequirementsBeforeDevelopment(game, data)
+    local resources = EnsureStrategicResourceState(data);
+    local economy = data.globalEconomy;
+    local standing = game.ServerGame and game.ServerGame.LatestTurnStanding;
+    if resources == nil or resources.enabled ~= true or economy == nil
+        or standing == nil or standing.Territories == nil then return; end
+
+    local baselineByPlayer = {};
+    for playerID, nation in pairs(economy.nations or {}) do
+        EnsureNationResourceState(nation);
+        if nation.resourceRequirementsInitialized ~= true then
+            baselineByPlayer[playerID] = EmptyResourceTable();
+        end
+    end
+
+    for territoryID, nodes in pairs(resources.territories or {}) do
+        local terr = standing.Territories[tonumber(territoryID) or territoryID];
+        local baseline = terr and baselineByPlayer[terr.OwnerPlayerID] or nil;
+        if baseline ~= nil then
+            for resourceName, level in pairs(nodes or {}) do
+                baseline[resourceName] =
+                    (baseline[resourceName] or 0) + math.max(0, tonumber(level) or 0);
+            end
+        end
+    end
+
+    for playerID, baseline in pairs(baselineByPlayer) do
+        local nation = economy.nations[playerID];
+        nation.resourceRequirements = baseline;
+        nation.resourceRequirementsInitialized = true;
+        nation.resourceBaselineVersion = 2;
+    end
 end
 
 local function ProcessPendingResourceBuilds(game, data, resourceChanges, addNewOrder)
@@ -14871,6 +14927,31 @@ local function ProcessStrategicResources(game, data, resourceChanges)
 
     local standing = game.ServerGame and game.ServerGame.LatestTurnStanding;
     if standing == nil or standing.Territories == nil then return; end
+
+    -- Count only military units that are actually alive on the map. Pending
+    -- purchases begin maintenance after they deploy, while destroyed units
+    -- automatically stop consuming resources.
+    local militaryUnitsByPlayer = {};
+    for _, terr in pairs(standing.Territories or {}) do
+        for _, unit in ipairs((terr.NumArmies and terr.NumArmies.SpecialUnits) or {}) do
+            if unit.proxyType == "CustomSpecialUnit" then
+                local ownerID = unit.OwnerID;
+                if ownerID ~= nil then
+                    militaryUnitsByPlayer[ownerID] = militaryUnitsByPlayer[ownerID] or {
+                        tanks = 0, drones = 0, airWings = 0
+                    };
+                    local counts = militaryUnitsByPlayer[ownerID];
+                    if unit.Name == "Tank Battalion" then
+                        counts.tanks = counts.tanks + 1;
+                    elseif unit.Name == "Drone" then
+                        counts.drones = counts.drones + 1;
+                    elseif unit.Name == "Air Wing" then
+                        counts.airWings = counts.airWings + 1;
+                    end
+                end
+            end
+        end
+    end
 
     for playerID, nation in pairs(economy.nations or {}) do
         EnsureNationResourceState(nation);
@@ -15041,6 +15122,27 @@ local function ProcessStrategicResources(game, data, resourceChanges)
                 demands.Food = (demands.Food or 0) + recruiterLevels;
                 demands.Iron = (demands.Iron or 0) + recruiterLevels;
             end
+
+            local liveUnits = militaryUnitsByPlayer[playerID] or {
+                tanks = 0, drones = 0, airWings = 0
+            };
+            local tankOil = liveUnits.tanks;
+            local tankIron = liveUnits.tanks;
+            local droneOil = liveUnits.drones;
+            local airWingOil = liveUnits.airWings;
+
+            demands.Oil = (demands.Oil or 0) + tankOil + droneOil + airWingOil;
+            demands.Iron = (demands.Iron or 0) + tankIron;
+
+            nation.resourceMilitaryUpkeep = {
+                Oil = recruiterLevels + tankOil + droneOil + airWingOil,
+                Food = recruiterLevels,
+                Iron = recruiterLevels + tankIron,
+                recruiterLevels = recruiterLevels,
+                tanks = liveUnits.tanks,
+                drones = liveUnits.drones,
+                airWings = liveUnits.airWings
+            };
 
             local readinessPenalty =
                 0;
@@ -17859,6 +17961,11 @@ function Server_AdvanceTurn_Start(
     -- =====================================================
     -- STRATEGIC RESOURCES
     -- =====================================================
+
+    InitializeResourceRequirementsBeforeDevelopment(
+        game,
+        data
+    );
 
     ProcessPendingResourceBuilds(
         game,

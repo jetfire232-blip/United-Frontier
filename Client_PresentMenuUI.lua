@@ -4555,7 +4555,7 @@ function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marke
         local owner=ownership[tid] or ownership[tostring(tid)] or (terr and terr.OwnerPlayerID);
         local show=ResourceCatalogFilter=="All" or (ResourceCatalogFilter=="My Resources" and owner==ourID) or (ResourceCatalogFilter=="Neighboring" and owner~=ourID and neighbor(tid)) or (ResourceCatalogFilter=="Allies" and allied(owner));
         local parts={};
-        for _,name in ipairs(RESOURCE_UI_TYPES) do if ResourceTypeAvailable(name) and (ResourceCatalogType=="All" or ResourceCatalogType==name) then local level=tonumber(nodes[name]) or 0;if level>0 then table.insert(parts,name.." Lv."..tostring(level));end end end
+        for _,name in ipairs(RESOURCE_UI_TYPES) do if ResourceTypeAvailable(name) and (ResourceCatalogType=="All" or ResourceCatalogType==name) then local level=tonumber(nodes[name]) or 0;if level>0 then table.insert(parts,name.." Lv."..tostring(level).." ("..tostring(level).."/turn)");end end end
         if show and #parts>0 then table.insert(matches,{tid=tid,owner=owner,nodes=nodes,parts=parts});end
     end
     table.sort(matches,function(a,b)return tonumber(a.tid)<tonumber(b.tid);end);
@@ -4576,7 +4576,7 @@ function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marke
                     setMaxSize(500,480);setScrollable(false,true);local box=UI.CreateVerticalLayoutGroup(upRoot);
                     UI.CreateLabel(box).SetText("CHOOSE RESOURCE UPGRADE").SetColor("#82CFFF");
                     for _,u in ipairs(upgrades)do local name,level=u.name,u.level;local cost=GetClientSetting("ResourceFacilityBaseCost",100)*(level+1);
-                        UI.CreateButton(box).SetText(name.." L"..tostring(level).." → L"..tostring(level+1).." — "..tostring(cost).." Commerce").SetPreferredHeight(40).SetOnClick(function()
+                        UI.CreateButton(box).SetText(name.." L"..tostring(level).." → L"..tostring(level+1).." | +1/turn | "..tostring(cost).." Commerce").SetPreferredHeight(40).SetOnClick(function()
                             SafeSendGameCustomMessage(dialogGame,"Upgrading resource...",{type="buildResourceFacility",territoryID=tid,resource=name},function(r)if r and r.message then UI.Alert(r.message);end;closeDialog();end);
                         end);
                     end
@@ -4599,6 +4599,7 @@ function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marke
     if view=="build" then
     UI.CreateLabel(area).SetText("DEVELOP RESOURCE FACILITY");
     UI.CreateLabel(area).SetText("Choose a resource, select a territory, then confirm the build or upgrade. Full construction/refund rules are in How It Works.");
+    UI.CreateLabel(area).SetText("Production equals facility level: Lv.1 = 1, Lv.2 = 2, Lv.3 = 3 units per turn. Every upgrade adds +1 unit per turn.").SetColor("#8FD694");
 
     local facilityBaseCost =
         math.max(
@@ -4683,7 +4684,7 @@ function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marke
                     local any=false;
                     for _,rn in ipairs(RESOURCE_UI_TYPES) do
                         local lvl=tonumber(nodes[rn]) or 0;
-                        if lvl>0 then any=true; UI.CreateLabel(box).SetText(rn.." — Lv."..tostring(lvl)).SetColor(ResourceUIColor(rn)); end
+                        if lvl>0 then any=true; UI.CreateLabel(box).SetText(rn.." — Lv."..tostring(lvl).." | Produces "..tostring(lvl).."/turn").SetColor(ResourceUIColor(rn)); end
                     end
                     if not any then UI.CreateLabel(box).SetText("No developed resource facilities currently shown here.").SetColor("#888888"); end
                     local current=tonumber(nodes[chosenResource]) or 0;
@@ -4692,7 +4693,7 @@ function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marke
                     local nextLvl=current+1;
                     local cost=current<=0 and base*3 or base*nextLvl;
 
-                    UI.CreateLabel(box).SetText("Selected: "..chosenResource.." | Current Lv."..tostring(current).." → Lv."..tostring(nextLvl)).SetColor(ResourceUIColor(chosenResource));
+                    UI.CreateLabel(box).SetText("Selected: "..chosenResource.." | Lv."..tostring(current).." → Lv."..tostring(nextLvl).." | Production "..tostring(current).." → "..tostring(nextLvl).."/turn (+1)").SetColor(ResourceUIColor(chosenResource));
                     if current>=maxLvl then
                         UI.CreateLabel(box).SetText("This facility is already at the host maximum level (Lv."..tostring(maxLvl)..").").SetColor("#FF8A80");
                     else
@@ -4719,15 +4720,39 @@ function ShowResourcesMenu(parent, game, view, marketResource, marketSide, marke
             local production=(nation.resourceProduction or {})[name] or 0;
             local effective=(nation.resourceEffective or {})[name] or production;
             local need=(nation.resourceRequirements or {})[name] or 0;
-            if name=="Oil" or name=="Food" or name=="Iron" then need=need+(nation.armyRecruiterLevels or 0); end
+            if nation.resourceMilitaryUpkeep~=nil then
+                need=need+((nation.resourceMilitaryUpkeep[name]) or 0);
+            elseif name=="Oil" or name=="Food" or name=="Iron" then
+                need=need+(nation.armyRecruiterLevels or 0);
+            end
             local shortage=(nation.resourceShortages or {})[name] or 0;
             local balance=effective-need;
-            local line=name..": "..tostring((nation.resourceStockpile or {})[name] or 0).." in stock | "..string.format("%+d",balance).."/turn";
+            local line=name
+                .." | Production: "..tostring(production)
+                .." | Available: "..tostring(effective)
+                .." | Need: "..tostring(need)
+                .." | Net: "..string.format("%+d",balance).."/turn"
+                .." | Stock: "..tostring((nation.resourceStockpile or {})[name] or 0);
             if shortage>0 then line=line.." | SHORTAGE: "..shortage; end
             UI.CreateLabel(area).SetText(line).SetColor(shortage>0 and "#FF6B6B" or ResourceUIColor(name));
         end
     end
 
+    UI.CreateLabel(area).SetText("----------------------------------------");
+    local upkeep=nation.resourceMilitaryUpkeep or {};
+    local fallbackRecruiters=nation.armyRecruiterLevels or 0;
+    UI.CreateLabel(area).SetText("MILITARY RESOURCE UPKEEP").SetColor("#FFD166");
+    UI.CreateLabel(area).SetText(
+        "Recruiter Levels: "..tostring(upkeep.recruiterLevels or nation.armyRecruiterLevels or 0)..
+        " | Tanks: "..tostring(upkeep.tanks or 0)..
+        " | Drones: "..tostring(upkeep.drones or 0)..
+        " | Air Wings: "..tostring(upkeep.airWings or 0)
+    ).SetColor("#BBBBBB");
+    UI.CreateLabel(area).SetText(
+        "Uses each turn | Oil: "..tostring(upkeep.Oil or fallbackRecruiters)..
+        " | Food: "..tostring(upkeep.Food or fallbackRecruiters)..
+        " | Iron: "..tostring(upkeep.Iron or fallbackRecruiters)
+    ).SetColor("#FFB366");
     UI.CreateLabel(area).SetText("----------------------------------------");
     UI.CreateLabel(area).SetText("NATIONAL EFFECTS").SetColor("#8AB4F8");
 
@@ -4964,7 +4989,7 @@ local function UFShowTerritorySelector(parent,game,waitText,payloadBase)
                 local level=tonumber(r[tid] or r[tostring(tid)]) or 0;
                 cost=GetClientSetting("ArmyRecruiterBaseCost",250)*(level+1); text="Recruiter | Level "..tostring(level).." → "..tostring(level+1);
             else
-                local units={purchaseAirWing={"Air Wing","AirWingBaseCost",200,"Combat strength "..tostring(GetClientSetting("AirWingCombatStrength",25))},purchaseSpecialForces={"Special Forces","SpecialForcesBaseCost",180,"Strength "..tostring(GetClientSetting("SpecialForcesCombatStrength",5))},purchaseTank={"Tank","TankBaseCost",300,"1 Oil + 1 Iron | Strength "..tostring(GetClientSetting("TankCombatStrength",8))},purchaseDrone={"Drone","DroneBaseCost",150,"1 Oil | Strength "..tostring(GetClientSetting("DroneCombatStrength",2))}};
+                local units={purchaseAirWing={"Air Wing","AirWingBaseCost",200,"Maintenance 1 Oil/turn | Combat strength "..tostring(GetClientSetting("AirWingCombatStrength",25))},purchaseSpecialForces={"Special Forces","SpecialForcesBaseCost",180,"Strength "..tostring(GetClientSetting("SpecialForcesCombatStrength",5))},purchaseTank={"Tank","TankBaseCost",300,"Purchase 1 Oil + 1 Iron | Maintenance 1 Oil + 1 Iron/turn | Strength "..tostring(GetClientSetting("TankCombatStrength",8))},purchaseDrone={"Drone","DroneBaseCost",150,"Purchase 1 Oil | Maintenance 1 Oil/turn | Strength "..tostring(GetClientSetting("DroneCombatStrength",2))}};
                 local cfg=units[action]; if cfg then cost=GetClientSetting(cfg[2],cfg[3]); text=cfg[1].." | "..cfg[4]; end
                 if action=="purchaseAirWing" then
                     local useChip; cost,useChip=UFClientChipPrice(dialogGame,math.max(25,cost));
@@ -6448,6 +6473,13 @@ function ShowOverview(
 
     UI.CreateLabel(area).SetText("Trade income is automatic at turn advancement. Agreements do not charge a recurring fee.").SetColor("#BBBBBB");
 
+    UI.CreateButton(area)
+        .SetText("OPEN TRADE AGREEMENTS")
+        .SetPreferredHeight(42)
+        .SetOnClick(function()
+            ShowTradeAgreementsMenu(parent, game);
+        end);
+
     UI.CreateLabel(area)
         .SetText(
             "----------------------------------------"
@@ -6492,6 +6524,13 @@ function ShowOverview(
                 )
             )
         );
+
+    UI.CreateButton(area)
+        .SetText("OPEN GLOBAL INVESTMENT MARKET")
+        .SetPreferredHeight(42)
+        .SetOnClick(function()
+            ShowInvestments(parent, game);
+        end);
 
 
     UI.CreateLabel(area)
@@ -6845,6 +6884,14 @@ function ShowMyAgreements(
                     "Waiting for response from " ..
                     targetName
                 );
+
+            local createdTurn=tonumber(proposal.createdTurn) or tonumber(data.tradeTurn) or 0;
+            local expiresTurn=createdTurn+4;
+            local turnsLeft=math.max(0,expiresTurn-(tonumber(data.tradeTurn) or createdTurn));
+            UI.CreateLabel(area)
+                .SetText(
+                    "Expires automatically in "..tostring(turnsLeft).." turn(s)"
+                ).SetColor("#FFB366");
 
         end
 
@@ -13581,7 +13628,9 @@ function ShowHowItWorks(parent,standalone,resourceBack)
         UI.CreateLabel(area).SetText(title).SetColor(color or "#FFD166");
         UI.CreateLabel(area).SetText(text).SetColor("#BBBBBB");
     end
-    Section("RESOURCES & TRADING","Stockpile shows your available units and net change per turn. Net is effective production minus need. Stockpiles cover deficits before shortage penalties apply. Map Sites lists resource locations; Develop lets you build or upgrade facilities.","#67D5FF");
+    Section("RESOURCES & TRADING","Each facility produces units equal to its level: Lv.1 produces 1 per turn, Lv.2 produces 2, and Lv.3 produces 3. Every upgrade adds +1 production per turn and takes effect when the next turn advances. Stockpile shows Production, Available after trades, Need, Net and stored units. Stockpiles cover deficits before shortage penalties apply. Map Sites lists resource locations; Develop lets you build or upgrade facilities.","#67D5FF");
+    Section("MILITARY RESOURCE UPKEEP","Each Recruiter level uses 1 Oil, 1 Food and 1 Iron per turn. Each live Tank uses 1 Oil and 1 Iron per turn. Each live Drone uses 1 Oil per turn. Each live Air Wing uses 1 Oil per turn. Tank and Drone purchase resources are still paid when ordered. Shortages reduce readiness; units are not deleted.","#FFB366");
+    Section("TRADE PROPOSAL EXPIRATION","Unanswered Trade Agreement proposals expire automatically after four turns. Active agreements do not expire under this rule.","#81C784");
     Section("PUBLIC RESOURCE MARKET","Choose a resource, then Buy or Sell. The lowest asking price and highest buying price appear first. Each offer trades one time, in full. Posting reserves the seller's units or buyer's Commerce. Cancel under My Offers to reclaim it; unfilled offers expire after five turns. Up to five open offers per nation, 1–10 units per offer and 1–500 Commerce per unit. UN embargoes block new listings and trades.","#FFD166");
     Section("PRIVATE SUPPLY CONTRACTS","Private Deals handles recurring deliveries between nations. Up to 20 pending offers and 64 active contracts per nation. Only one active contract per resource and seller/buyer pair.","#FFD166");
     Section("RESOURCE USES & SHORTAGES","Airports and tanks use Oil and Iron; drones use Oil. Each Recruiter level needs 1 Oil, Food and Iron per turn. Gas and Coal support the economy. If Industry is enabled, Copper builds grids, Iron builds chip factories, and Rare Earths make chips. Uncovered units: Oil -15 readiness; Food -10 readiness and +3 unrest; Iron -12 readiness; Gas -5 readiness and -"..tostring(GetClientSetting("ResourceShortagePenaltyPercent",3)).."% Commerce; Coal/Copper -2% Commerce; Rare Earths -3 readiness and -1% Commerce; Lithium -2 readiness and -1% Commerce. National caps apply.","#FFD166");
@@ -13603,11 +13652,11 @@ function ShowHowItWorks(parent,standalone,resourceBack)
     Section("EXAMPLE: PLAYER ACTIONS", "Click a player name in Diplomacy. Their mobile overview shows relationship, Commerce/turn, policy, agreements, flagship, discovered strategic assets, and known airport infrastructure. Resource locations and airport locations are available without an Agency. At peace, you may propose a pact or alliance; at war, you may offer peace.", "#C792EA");
     Section("1. GETTING STARTED","Complete National Setup. Your ideology, economic strategy, taxes, and company strategy show hard numerical effects before you confirm. If setup is left incomplete through the host deadline, missing choices are assigned automatically. An unfinished target is never immune from war.","#FFD166");
     Section("2. ECONOMY, CONFIDENCE & UNREST","Commerce funds national actions. Company Confidence adds or subtracts 0.06 percentage points from flagship movement per point away from 50, capped at ±3 points. Example: 60 confidence adds 0.6 points. Unrest reduces Commerce and Recruiter production in visible tiers: 20–39 = -3% Commerce / -5% Recruiters; 40–59 = -7% / -10%; 60–79 = -12% / -20%; 80–100 = -20% / -35%.","#79D279");
-    Section("3. RESOURCES","Resource locations are public in Resources. Filter My Resources, Neighbors, Ally / Faction, or All Nations, then select a resource type. Each location shows its owner and level and has a SHOW button. Oil and Iron build Airports; each Recruiter level needs 1 Oil, 1 Food and 1 Iron per turn. Tanks consume 1 Oil + 1 Iron; Drones consume 1 Oil per purchase. Uranium is removed.","#67D5FF");
+    Section("3. RESOURCES","Resource locations are public in Resources. Filter My Resources, Neighbors, Ally / Faction, or All Nations, then select a resource type. Each location shows its owner and level and has a SHOW button. Oil and Iron build Airports; each Recruiter level needs 1 Oil, 1 Food and 1 Iron per turn. Tanks cost 1 Oil + 1 Iron when ordered and use 1 Oil + 1 Iron per turn. Drones cost 1 Oil when ordered and use 1 Oil per turn. Air Wings use 1 Oil per turn. Uranium is removed.","#67D5FF");
     Section("4. MILITARY INFRASTRUCTURE","Recruiters appear in MY ASSETS and RECRUITMENT with direct upgrades. Recruiter upgrade cost is base cost × next level (default L2: 500, L3: 750 gold); production level changes are scheduled for turn advancement. Recruiters use production levels, not strategic-building HP. Recruiter upgrades replace their existing map icon; they do not stack another Recruiter icon. Lv.1 = 10 max HP, Lv.2 = 20, Lv.3 = 30, Lv.4 = 40. Existing damage carries into an upgrade, so upgrading is not a free repair. Airports are the only airfield infrastructure. ","#8FBF6F");
     UFIndustryRequirements(area);
     Section("5. AIR OPERATIONS & AIRLIFT","When Airports are enabled, War.app Airlift Cards require an Airport at BOTH origin and destination. See Military for the current airport cost and deployment rules. They need no Power Grid. If Airports are disabled, normal War.app Airlift rules apply. AI follows the same routing rule.","#62B6FF");
-    Section("6. COMBAT UNITS","Air Wings: 200 Commerce by default; 5 attack, 3 defense, 5 health; deploy at an Airbase, capacity 2 per level. Special Forces: 180 Commerce, strength 5 by default. Tanks: 300 Commerce + 1 Oil + 1 Iron, strength 8. Drones: 150 Commerce + 1 Oil, strength 2; deploy at an Airport. Host settings change costs, strength and national limits. Tank/Drone strength sets attack, defense, health and absorption. Units appear on turn advance, move and fight through normal game orders, follow normal fog, and cannot be gifted or transferred to teammates. No separate Drone recon or strike missions are included.","#FFD166");
+    Section("6. COMBAT UNITS","Air Wings: 200 Commerce by default and 1 Oil maintenance per turn; deploy at an Airbase, capacity 2 per level. Special Forces: 180 Commerce, strength 5 by default. Tanks: 300 Commerce + 1 Oil + 1 Iron to purchase, then 1 Oil + 1 Iron maintenance per turn, strength 8. Drones: 150 Commerce + 1 Oil to purchase, then 1 Oil maintenance per turn, strength 2; deploy at an Airport. Host settings change costs, strength and national limits. Units appear on turn advance, move and fight through normal game orders, follow normal fog, and cannot be gifted or transferred to teammates.","#FFD166");
     Section("8. DIPLOMACY & FACTIONS","Diplomacy handles nation-to-nation wars, peace, NAPs, alliances, and trade. Factions have a public directory, leader/member management, join requests, chat, Military Exercises, and Faction wars. A Faction leader may declare war on another Faction; all members are notified and member wars propagate automatically.","#D4AF37");
     Section("AI VOLUNTARY WAR REQUIREMENTS","AI needs 70%+ military readiness and no Oil/Food/Iron shortage. With recruitment enabled: 1 Recruiter for nations of up to 3 territories, otherwise 2 (limited by the host station cap). Air Wings require an Airport for AI logistics readiness. Targets must share a land border and cannot have an active alliance, NAP, peace cooldown, or pending war. Same-faction targets are excluded. Host AI war chance 0 disables voluntary AI war rolls. Passing requirements makes war possible, not certain. Defensive wars and faction/coalition joins use separate rules.","#FFB366");
     Section("9. FACTION MILITARY EXERCISES","The Faction leader starts the exercise. Each member chooses a host-configured Commerce tier. The button shows hard troop numbers such as 10 → 14 troops/turn. The bonus applies only during the exercise; then a cooldown begins.","#D4AF37");
@@ -13656,8 +13705,8 @@ function ShowMilitaryMenu(parent,game)
     local choices={
         {"Air Wing","AirWingsEnabled","AirWingBaseCost",200,"purchaseAirWing","Combat strength "..tostring(GetClientSetting("AirWingCombatStrength",25)).." | deploy at Airbase","airWings"},
         {"Special Forces","SpecialForcesEnabled","SpecialForcesBaseCost",180,"purchaseSpecialForces","Combat strength "..tostring(GetClientSetting("SpecialForcesCombatStrength",5)),"specialForces"},
-        {"Tank Battalion","TanksEnabled","TankBaseCost",300,"purchaseTank","+ 1 Oil + 1 Iron | Combat strength "..tostring(GetClientSetting("TankCombatStrength",8)),"tanks","pendingTanks"},
-        {"Drone","DronesEnabled","DroneBaseCost",150,"purchaseDrone","+ 1 Oil | Combat strength "..tostring(GetClientSetting("DroneCombatStrength",2)).." | deploy at Airport","drones","pendingDrones"}
+        {"Tank Battalion","TanksEnabled","TankBaseCost",300,"purchaseTank","+ 1 Oil + 1 Iron purchase | 1 Oil + 1 Iron/turn | Combat strength "..tostring(GetClientSetting("TankCombatStrength",8)),"tanks","pendingTanks"},
+        {"Drone","DronesEnabled","DroneBaseCost",150,"purchaseDrone","+ 1 Oil purchase | 1 Oil/turn | Combat strength "..tostring(GetClientSetting("DroneCombatStrength",2)).." | deploy at Airport","drones","pendingDrones"}
     };
     for _,item in ipairs(choices) do
         if GetClientSetting(item[2],true)==true and GetClientSetting("MilitaryExpansionEnabled",true)==true then

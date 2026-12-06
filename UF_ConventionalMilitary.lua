@@ -243,7 +243,8 @@ function UFQueueConventionalUnit(game,data,playerID,state,kind,territoryID,canSp
     if cfg.iron>0 then stock.Iron=(tonumber(stock.Iron) or 0)-cfg.iron; end
     state[cfg.pending][territoryID]=(tonumber(state[cfg.pending][territoryID]) or 0)+1;
     local strength=math.max(1,math.min(50,math.floor(tonumber(setting(cfg.strengthKey,cfg.strength)) or cfg.strength)));
-    return true,kind.." ordered: "..tostring(cost).." Commerce + "..tostring(cfg.oil).." Oil"..(cfg.iron>0 and (" + "..tostring(cfg.iron).." Iron") or "").." paid. Combat strength "..tostring(strength)..". Appears when the turn advances.";
+    local maintenance=kind=="Tank" and " Ongoing maintenance: 1 Oil + 1 Iron per turn." or " Ongoing maintenance: 1 Oil per turn.";
+    return true,kind.." ordered: "..tostring(cost).." Commerce + "..tostring(cfg.oil).." Oil"..(cfg.iron>0 and (" + "..tostring(cfg.iron).." Iron") or "").." paid. Combat strength "..tostring(strength)..". Appears when the turn advances."..maintenance;
 end
 
 function UFBuildConventionalUnit(ownerID,kind)

@@ -1,0 +1,28 @@
+UNITED FRONTIER — RESOURCE PRODUCTION VERIFICATION
+
+Verified behavior
+- A facility produces units equal to its level.
+- Level 1 produces 1 unit per turn.
+- Level 2 produces 2 units per turn.
+- Level 3 produces 3 units per turn.
+- Every upgrade adds 1 unit of production per turn.
+- A scheduled build or upgrade resolves before that turn's resource production.
+- Production above national need is added to the stockpile.
+- When production is below need, the stockpile covers the deficit before a shortage applies.
+- The original map production baseline is now locked before Turn 1 upgrades resolve.
+- Turn 1 upgrades therefore create real +1 surplus instead of being absorbed into Need.
+- Each Recruiter level adds recurring upkeep of 1 Oil, 1 Food and 1 Iron per turn.
+- Tanks and Drones spend their listed Oil/Iron from the stockpile once when ordered.
+- Each live Tank also requires 1 Oil and 1 Iron per turn.
+- Each live Drone also requires 1 Oil per turn.
+- Each live Air Wing requires 1 Oil per turn.
+- Unanswered Trade Agreement proposals expire automatically after four turns.
+
+Player-facing clarity added
+- Map Sites now shows each facility's production per turn.
+- Upgrade choices show the +1 production increase.
+- Development confirmation shows current and next production.
+- Stockpile now shows Production, Available after trades, Need, Net and Stock.
+- How It Works explains when upgrades take effect.
+- Overview includes direct buttons for Trade Agreements and the Global Investment Market.
+

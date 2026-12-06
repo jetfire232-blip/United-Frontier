@@ -925,6 +925,45 @@ local function InitializeStrategicResources(Game, Standing, economy)
     end
 end
 
+-- Lock each nation's original map production before Turn 1 development can
+-- resolve.  Later facilities and upgrades must create surplus instead of
+-- silently increasing the nation's permanent maintenance baseline.
+local function InitializeStartingResourceRequirements(Standing, economy)
+    if economy.resources == nil or economy.resources.enabled ~= true then return; end
+
+    for _, nation in pairs(economy.nations or {}) do
+        nation.resourceRequirements = {};
+        nation.resourceProduction = {};
+        nation.resourceEffective = {};
+        for _, resourceName in ipairs(RESOURCE_ORDER) do
+            nation.resourceRequirements[resourceName] = 0;
+            nation.resourceProduction[resourceName] = 0;
+            nation.resourceEffective[resourceName] = 0;
+        end
+    end
+
+    for territoryID, nodes in pairs(economy.resources.territories or {}) do
+        local terr = Standing.Territories[tonumber(territoryID) or territoryID];
+        local nation = terr and economy.nations[terr.OwnerPlayerID] or nil;
+        if nation ~= nil and nation.eliminated ~= true then
+            for resourceName, level in pairs(nodes or {}) do
+                local amount = math.max(0, tonumber(level) or 0);
+                nation.resourceRequirements[resourceName] =
+                    (nation.resourceRequirements[resourceName] or 0) + amount;
+                nation.resourceProduction[resourceName] =
+                    (nation.resourceProduction[resourceName] or 0) + amount;
+                nation.resourceEffective[resourceName] =
+                    (nation.resourceEffective[resourceName] or 0) + amount;
+            end
+        end
+    end
+
+    for _, nation in pairs(economy.nations or {}) do
+        nation.resourceRequirementsInitialized = true;
+        nation.resourceBaselineVersion = 2;
+    end
+end
+
 
 -- =========================================================
 -- SERVER START GAME
@@ -1160,6 +1199,11 @@ function Server_StartGame(
 
     InitializeStrategicResources(
         Game,
+        Standing,
+        economy
+    );
+
+    InitializeStartingResourceRequirements(
         Standing,
         economy
     );

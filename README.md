@@ -1,5 +1,7 @@
 # United Frontier — v16
 
+How to play: the [United Frontier Encyclopedia](documents/encyclopedia/README.md) explains each system in the order it comes up in a game.
+
 Approval candidate: see APPROVAL_REVIEW.txt for completed checks and the remaining
 single-player/multiplayer tests. Common text fields are wider, duplicate resource
 catalog storage is removed, and resource offer/contract growth is bounded.

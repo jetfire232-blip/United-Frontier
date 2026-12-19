@@ -290,7 +290,19 @@ function UFRefreshConventionalUnits(game,addNewOrder)
         end
         pgd[playerID]=pgd[playerID] or {}; pgd[playerID].ownMilitary=state;
     end
-    local mods={}; for tid,units in pairs(add) do local tm=WL.TerritoryModification.Create(tid); tm.AddSpecialUnits=units; table.insert(mods,tm); end
+    -- War.app accepts at most four special units in one AddSpecialUnits
+    -- assignment.  Split larger same-territory deployments so a player can
+    -- queue several Tanks/Drones without crashing turn advancement.
+    local mods={};
+    for tid,units in pairs(add) do
+        for first=1,#units,4 do
+            local chunk={};
+            for i=first,math.min(first+3,#units) do table.insert(chunk,units[i]); end
+            local tm=WL.TerritoryModification.Create(tid);
+            tm.AddSpecialUnits=chunk;
+            table.insert(mods,tm);
+        end
+    end
     if #mods>0 then addNewOrder(WL.GameOrderEvent.Create(WL.PlayerID.Neutral,"United Frontier Tanks and Drones deployed",{},mods,nil,nil)); end
     if UF_ADVANCE_TURN_PRIVATE_DATA_CACHE==nil then Mod.PrivateGameData=pd; end
     if UF_ADVANCE_TURN_PLAYER_DATA_CACHE==nil then Mod.PlayerGameData=pgd; end

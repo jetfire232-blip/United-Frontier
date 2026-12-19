@@ -1,0 +1,15 @@
+UNITED FRONTIER — SPECIAL UNIT DEPLOYMENT CRASH FIX
+Date: December 19, 2026
+
+Fixed a turn-advance crash caused when more than four custom special units
+were queued for the same territory in one War.app AddSpecialUnits assignment.
+
+Covered unit types:
+- Tanks
+- Drones
+- Air Wings
+- Special Forces
+
+Large deployments are now divided into safe batches of no more than four
+special units per AddSpecialUnits assignment. No unit prices, strength,
+resource upkeep, or purchase limits were changed by this fix.

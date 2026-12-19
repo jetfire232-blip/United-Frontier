@@ -19409,11 +19409,18 @@ local function UFRefreshVisibleSpecialUnits(game, addNewOrder)
     local touched={};
     for tid,ids in pairs(removeByTerr) do
         local mod=WL.TerritoryModification.Create(tid); mod.RemoveSpecialUnitsOpt=ids;
-        if addByTerr[tid] then mod.AddSpecialUnits=addByTerr[tid]; addByTerr[tid]=nil; end
         table.insert(mods,mod); touched[tid]=true;
     end
     for tid,units in pairs(addByTerr) do
-        local mod=WL.TerritoryModification.Create(tid); mod.AddSpecialUnits=units; table.insert(mods,mod);
+        -- War.app rejects an AddSpecialUnits assignment containing more than
+        -- four units.  Chunk Air Wings/Special Forces just like Tanks/Drones.
+        for first=1,#units,4 do
+            local chunk={};
+            for i=first,math.min(first+3,#units) do table.insert(chunk,units[i]); end
+            local mod=WL.TerritoryModification.Create(tid);
+            mod.AddSpecialUnits=chunk;
+            table.insert(mods,mod);
+        end
     end
     if #mods>0 then addNewOrder(WL.GameOrderEvent.Create(WL.PlayerID.Neutral,"United Frontier special units updated",{},mods,nil,nil)); end
     if UF_ADVANCE_TURN_PRIVATE_DATA_CACHE==nil then Mod.PrivateGameData=privateData; end
